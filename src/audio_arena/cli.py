@@ -56,6 +56,9 @@ MODEL_ALIASES: dict[str, tuple[str, Optional[str], Optional[str]]] = {
     "glm-realtime-flash": ("glm-realtime-flash",               None,               "glm-realtime"),
     "glm-realtime-air":  ("glm-realtime-air",                  None,               "glm-realtime"),
     "nova-sonic":        ("amazon.nova-2-sonic-v1:0",          None,               "nova-sonic"),
+    # ElevenLabs ElevenAgents (cascaded: ElevenLabs STT -> LLM -> ElevenLabs TTS).
+    # Use `elevenagents-<llm>` (e.g. elevenagents-claude-sonnet-4-5) to pick the backing LLM.
+    "elevenagents":      ("elevenagents-gpt-4.1",              None,               "elevenagents"),
 }
 
 
@@ -69,6 +72,7 @@ PIPELINE_CLASSES = {
     "grok-realtime": "audio_arena.pipelines.grok_realtime.GrokRealtimePipeline",
     "glm-realtime": "audio_arena.pipelines.glm_realtime.GLMRealtimePipeline",
     "nova-sonic": "audio_arena.pipelines.nova_sonic.NovaSonicPipeline",
+    "elevenagents": "audio_arena.pipelines.elevenagents.ElevenAgentsPipeline",
 }
 
 REHYDRATED_TURN_RUNS_DIRNAME = "turn_runs"
@@ -173,6 +177,9 @@ def get_pipeline_class(pipeline_type: str) -> type:
 def infer_pipeline(model: str) -> str:
     """Infer default pipeline from model name pattern."""
     m = model.lower()
+    # ElevenLabs ElevenAgents (checked first: the backing LLM name may contain other markers)
+    if m.startswith("elevenagents"):
+        return "elevenagents"
     # Grok realtime uses dedicated pipeline for xAI-specific protocol handling
     if m.startswith("grok") and "realtime" in m:
         return "grok-realtime"

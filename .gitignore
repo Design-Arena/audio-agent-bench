@@ -86,3 +86,5 @@ build/
 htmlcov/
 /results/
 AGENTS.md
+# ElevenAgents agent registry (workspace-specific agent ids)
+elevenagents_agents.json

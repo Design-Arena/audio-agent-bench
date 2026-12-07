@@ -84,6 +84,9 @@ export XAI_API_KEY=...                # xAI (Grok Realtime)
 # Zhipu AI (GLM Realtime)
 export ZHIPU_API_KEY=...
 
+# ElevenLabs ElevenAgents (cascaded ElevenLabs STT -> LLM -> ElevenLabs TTS)
+export ELEVENLABS_API_KEY=...
+
 # AWS Nova models (text and speech-to-speech)
 export AWS_ACCESS_KEY_ID=...
 export AWS_SECRET_ACCESS_KEY=...
@@ -281,6 +284,26 @@ uv run audio-arena run conversation_bench \
 | `grok-realtime` | xAI Grok Realtime | `grok*realtime*` |
 | `glm-realtime` | Zhipu AI GLM Realtime | `glm*realtime*` |
 | `nova-sonic` | AWS Nova Sonic | `*nova-sonic*`, `*nova_sonic*` |
+| `elevenagents` | ElevenLabs ElevenAgents (cascaded STT + LLM + TTS) | `elevenagents*` |
+
+### ElevenLabs ElevenAgents
+
+ElevenAgents is a **cascaded** voice-agent stack (ElevenLabs STT -> a configurable LLM -> ElevenLabs TTS) behind a single agent WebSocket, not a native speech-to-speech model. Report it as a separate cascaded configuration, labelled with the backing LLM (`--model elevenagents-<llm>`).
+
+ElevenLabs agents need their client tools registered up front, so create one agent per benchmark and LLM first. Agent ids are saved to a local, gitignored `elevenagents_agents.json`:
+
+```bash
+export ELEVENLABS_API_KEY=...
+uv run python scripts/elevenagents_setup.py appointment_bench --llm gpt-4.1 --dry-run   # inspect payloads
+uv run python scripts/elevenagents_setup.py appointment_bench --llm gpt-4.1             # or `all`
+
+uv run audio-arena run appointment_bench --model elevenagents-gpt-4.1
+uv run audio-arena run appointment_bench --model elevenagents-gpt-4.1 --rehydrate --parallel 4
+```
+
+The agent uses ElevenLabs Scribe for STT (`scribe_v3_live`) and `eleven_v4_turbo` for TTS by default (override with `--asr-provider`, `--tts-model`, `--voice-id`). Each run writes `elevenagents_agent.json` (agent id, LLM, STT/TTS config, conversation id) next to its other artifacts. The benchmark's system prompt is always sent as a session override, and in `--rehydrate` mode the golden history is appended to it (as for Ultravox and Gemini). Mind your ElevenLabs concurrency limit when using `--parallel`.
+
+`tests/e2e_fake_elevenagents.py` runs the full pipeline against a local fake agent server, which is useful for checking the plumbing without an API key.
 
 ## Output Structure
 
