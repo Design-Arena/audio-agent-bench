@@ -12,6 +12,7 @@ Available pipelines:
 - GrokRealtimePipeline: For xAI Grok Voice Agent API
 - GLMRealtimePipeline: For Zhipu AI GLM-Realtime speech-to-speech service
 - NovaSonicPipeline: For AWS Nova Sonic speech-to-speech service
+- BlandOatmealPipeline: For Bland AI Oatmeal 1 speech-to-speech service
 """
 
 from audio_arena.pipelines.base import BasePipeline
@@ -34,6 +35,10 @@ from audio_arena.pipelines.nova_sonic import (
     NovaSonicLLMServiceWithCompletionSignal,
     NovaSonicTurnGate,
 )
+from audio_arena.pipelines.bland_oatmeal import (
+    BlandOatmealPipeline,
+    BlandOatmealLLMService,
+)
 
 __all__ = [
     "BasePipeline",
@@ -48,4 +53,6 @@ __all__ = [
     "NovaSonicPipeline",
     "NovaSonicLLMServiceWithCompletionSignal",
     "NovaSonicTurnGate",
+    "BlandOatmealPipeline",
+    "BlandOatmealLLMService",
 ]

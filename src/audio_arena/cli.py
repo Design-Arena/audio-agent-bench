@@ -56,6 +56,9 @@ MODEL_ALIASES: dict[str, tuple[str, Optional[str], Optional[str]]] = {
     "glm-realtime-flash": ("glm-realtime-flash",               None,               "glm-realtime"),
     "glm-realtime-air":  ("glm-realtime-air",                  None,               "glm-realtime"),
     "nova-sonic":        ("amazon.nova-2-sonic-v1:0",          None,               "nova-sonic"),
+    "bland-oatmeal-1":   ("bland-oatmeal-1",                   None,               "bland-oatmeal"),
+    "oatmeal-1":         ("bland-oatmeal-1",                   None,               "bland-oatmeal"),
+    "oatmeal":           ("bland-oatmeal-1",                   None,               "bland-oatmeal"),
 }
 
 
@@ -69,6 +72,7 @@ PIPELINE_CLASSES = {
     "grok-realtime": "audio_arena.pipelines.grok_realtime.GrokRealtimePipeline",
     "glm-realtime": "audio_arena.pipelines.glm_realtime.GLMRealtimePipeline",
     "nova-sonic": "audio_arena.pipelines.nova_sonic.NovaSonicPipeline",
+    "bland-oatmeal": "audio_arena.pipelines.bland_oatmeal.BlandOatmealPipeline",
 }
 
 REHYDRATED_TURN_RUNS_DIRNAME = "turn_runs"
@@ -179,6 +183,9 @@ def infer_pipeline(model: str) -> str:
     # GLM realtime uses dedicated pipeline for Zhipu-specific protocol handling
     if m.startswith("glm") and "realtime" in m:
         return "glm-realtime"
+    # Bland AI Oatmeal 1 uses dedicated pipeline for Oatmeal WebSocket protocol
+    if "oatmeal" in m:
+        return "bland-oatmeal"
     if "realtime" in m:
         return "realtime"
     if "native-audio" in m or "live" in m:
@@ -434,7 +441,7 @@ def cli():
 @click.option("--service", help="Service class name or alias (e.g., openai, anthropic)")
 @click.option(
     "--pipeline",
-    help="Pipeline type (text, realtime, nova-sonic). Auto-detected if not specified.",
+    help="Pipeline type (text, realtime, grok-realtime, glm-realtime, nova-sonic, bland-oatmeal). Auto-detected if not specified.",
 )
 @click.option("--only-turns", help="Comma-separated turn indices to run (e.g., 0,1,2)")
 @click.option(
@@ -477,7 +484,8 @@ def run(
     """Run a benchmark against an LLM.
 
     Model aliases (auto-fill service & pipeline):
-        gpt-realtime, gemini-native-audio, ultravox, grok-realtime, nova-sonic
+        gpt-realtime, gemini-native-audio, ultravox, grok-realtime, glm-realtime-flash,
+        glm-realtime-air, nova-sonic, bland-oatmeal-1 (aliases: oatmeal-1, oatmeal)
 
     Examples:
         uv run audio-arena run conversation_bench --model gpt-realtime

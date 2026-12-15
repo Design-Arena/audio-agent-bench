@@ -84,6 +84,11 @@ export XAI_API_KEY=...                # xAI (Grok Realtime)
 # Zhipu AI (GLM Realtime)
 export ZHIPU_API_KEY=...
 
+# Bland AI (Oatmeal 1)
+export BLAND_API_KEY=...              # Full-access Bland API key
+export BLAND_OATMEAL_BASE_URL=...     # Optional: defaults to wss://api.bland.ai/v1/oatmeal
+export BLAND_OATMEAL_INTERRUPTION=0   # Optional: 0.0-1.0, defaults to 0.0
+
 # AWS Nova models (text and speech-to-speech)
 export AWS_ACCESS_KEY_ID=...
 export AWS_SECRET_ACCESS_KEY=...
@@ -120,6 +125,10 @@ uv run audio-arena run conversation_bench --model grok-realtime
 # GLM Realtime (Zhipu AI)
 uv run audio-arena run conversation_bench --model glm-realtime-flash
 uv run audio-arena run appointment_bench --model glm-realtime-air
+
+# Bland AI Oatmeal 1
+uv run audio-arena run appointment_bench --model bland-oatmeal-1
+uv run audio-arena run appointment_bench --model bland-oatmeal-1 --rehydrate --parallel 2
 
 # Debug with limited turns
 uv run audio-arena run appointment_bench --model gpt-4o --service openai --only-turns 0,1,2
@@ -281,6 +290,7 @@ uv run audio-arena run conversation_bench \
 | `grok-realtime` | xAI Grok Realtime | `grok*realtime*` |
 | `glm-realtime` | Zhipu AI GLM Realtime | `glm*realtime*` |
 | `nova-sonic` | AWS Nova Sonic | `*nova-sonic*`, `*nova_sonic*` |
+| `bland-oatmeal` | Bland AI Oatmeal 1 | `*oatmeal*` |
 
 ## Output Structure
 
