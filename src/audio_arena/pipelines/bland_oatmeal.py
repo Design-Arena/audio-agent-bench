@@ -36,6 +36,7 @@ import struct
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -58,6 +59,7 @@ from audio_arena.pipelines.openai_realtime import ReconnectOnDisconnectMixin
 from audio_arena.pipelines.realtime import RealtimePipeline
 
 BLAND_OATMEAL_DEFAULT_BASE_URL = "wss://api.bland.ai/v1/oatmeal"
+BLAND_OATMEAL_CANONICAL_MODEL = "bland-oatmeal-1"
 BLAND_OATMEAL_WIRE_MODEL = "oatmeal"
 BLAND_SAMPLE_RATE = 24000
 BLAND_CHANNELS = 1
@@ -194,6 +196,88 @@ def _parse_interruption_setting(raw_value: str | None) -> float:
             f"BLAND_OATMEAL_INTERRUPTION must be between 0.0 and 1.0, got {value}"
         )
     return value
+
+
+def build_igw_realtime_url(
+    gateway_url: str,
+    *,
+    model: str = BLAND_OATMEAL_CANONICAL_MODEL,
+) -> str:
+    """Build an ``intelligence-gateway`` realtime WebSocket URL from a base URL.
+
+    Accepts ``https://``, ``http://``, ``wss://``, or ``ws://`` base URLs and
+    returns ``wss://<host>/v1/realtime?model=bland-oatmeal-1`` (or ``ws://``
+    for ``http://`` / ``ws://``).
+    """
+    raw = gateway_url.strip()
+    parts = urlsplit(raw)
+    scheme_map = {
+        "https": "wss",
+        "http": "ws",
+        "wss": "wss",
+        "ws": "ws",
+    }
+    ws_scheme = scheme_map.get(parts.scheme.lower())
+    if not ws_scheme or not parts.netloc:
+        raise ValueError(
+            f"INTELLIGENCE_GATEWAY_URL must use http(s):// or ws(s):// with a host, got {gateway_url!r}"
+        )
+
+    base_path = parts.path.rstrip("/")
+    if base_path.endswith("/v1/realtime"):
+        path = base_path
+    elif base_path.endswith("/v1"):
+        path = f"{base_path}/realtime"
+    else:
+        path = f"{base_path}/v1/realtime"
+
+    igw_model = (
+        BLAND_OATMEAL_CANONICAL_MODEL
+        if model.lower() in {"oatmeal", "oatmeal-1", BLAND_OATMEAL_CANONICAL_MODEL}
+        else model
+    )
+    query_items = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "model"]
+    query_items.insert(0, ("model", igw_model))
+    return urlunsplit((ws_scheme, parts.netloc, path, urlencode(query_items), ""))
+
+
+def resolve_bland_connection_config(
+    model: str = BLAND_OATMEAL_CANONICAL_MODEL,
+) -> tuple[str, str, str]:
+    """Resolve ``(base_url, api_key, route_mode)`` for Bland Oatmeal 1.
+
+    Precedence:
+    1. Explicit ``BLAND_OATMEAL_BASE_URL`` (verbatim) using ``BLAND_API_KEY`` or
+       ``INTELLIGENCE_GATEWAY_API_KEY`` fallback.
+    2. Direct Bland API (``wss://api.bland.ai/v1/oatmeal``) when ``BLAND_API_KEY`` is set.
+    3. ``intelligence-gateway`` (``wss://<host>/v1/realtime?model=bland-oatmeal-1``)
+       when both ``INTELLIGENCE_GATEWAY_URL`` and ``INTELLIGENCE_GATEWAY_API_KEY`` are set.
+    """
+    explicit_base_url = os.getenv("BLAND_OATMEAL_BASE_URL", "").strip()
+    bland_api_key = os.getenv("BLAND_API_KEY")
+    igw_api_key = os.getenv("INTELLIGENCE_GATEWAY_API_KEY")
+    igw_url = os.getenv("INTELLIGENCE_GATEWAY_URL", "").strip()
+
+    if explicit_base_url:
+        api_key = bland_api_key or igw_api_key
+        if not api_key:
+            raise OSError(
+                "BLAND_API_KEY (or INTELLIGENCE_GATEWAY_API_KEY) environment variable is required "
+                "when BLAND_OATMEAL_BASE_URL is set"
+            )
+        return explicit_base_url, api_key, "custom"
+
+    if bland_api_key:
+        return BLAND_OATMEAL_DEFAULT_BASE_URL, bland_api_key, "direct"
+
+    if igw_url and igw_api_key:
+        return build_igw_realtime_url(igw_url, model=model), igw_api_key, "intelligence-gateway"
+
+    raise OSError(
+        "BLAND_API_KEY environment variable is required for Bland Oatmeal models "
+        "(or set both INTELLIGENCE_GATEWAY_URL and INTELLIGENCE_GATEWAY_API_KEY "
+        "to route through intelligence-gateway)"
+    )
 
 
 def _format_history_entry(entry: dict[str, Any], max_entry_chars: int = 600) -> str:
@@ -775,9 +859,12 @@ class BlandOatmealPipeline(RealtimePipeline):
     """Pipeline for Bland AI's Oatmeal 1 speech-to-speech WebSocket API.
 
     Configures ``BlandOatmealLLMService`` using:
-    - ``BLAND_API_KEY`` environment variable (required, full-access key)
-    - ``BLAND_OATMEAL_BASE_URL`` optional WebSocket endpoint override
-      (defaults to ``wss://api.bland.ai/v1/oatmeal``)
+    - Direct Bland connection (default): ``BLAND_API_KEY`` -> ``wss://api.bland.ai/v1/oatmeal``
+    - Optional ``BLAND_OATMEAL_BASE_URL`` verbatim WebSocket endpoint override
+      (uses ``BLAND_API_KEY``, falling back to ``INTELLIGENCE_GATEWAY_API_KEY``)
+    - Optional ``intelligence-gateway`` routing when ``BLAND_API_KEY`` is unset
+      and ``INTELLIGENCE_GATEWAY_URL`` + ``INTELLIGENCE_GATEWAY_API_KEY`` are set
+      (builds ``wss://<host>/v1/realtime?model=bland-oatmeal-1``)
     - ``BLAND_OATMEAL_INTERRUPTION`` optional float in ``[0.0, 1.0]``
       (defaults to ``0.0`` for deterministic turn-taking)
     - Budget-aware 20,000-char instruction capping for initial prompts,
@@ -851,16 +938,11 @@ class BlandOatmealPipeline(RealtimePipeline):
         self, service_class: type | None, model: str
     ) -> FrameProcessor:
         """Create Bland Oatmeal 1 LLM service."""
-        api_key = os.getenv("BLAND_API_KEY")
-        if not api_key:
-            raise OSError(
-                "BLAND_API_KEY environment variable is required for Bland Oatmeal models"
-            )
-
-        base_url = os.getenv("BLAND_OATMEAL_BASE_URL", BLAND_OATMEAL_DEFAULT_BASE_URL)
+        base_url, api_key, route_mode = resolve_bland_connection_config(model=model)
         interruption = _parse_interruption_setting(os.getenv("BLAND_OATMEAL_INTERRUPTION"))
         logger.info(
-            f"Using Bland Oatmeal 1 API at {base_url} (interruption={interruption})"
+            f"Using Bland Oatmeal 1 API ({route_mode}) at {base_url} "
+            f"(interruption={interruption})"
         )
 
         tools = getattr(self.benchmark, "tools_schema", None)

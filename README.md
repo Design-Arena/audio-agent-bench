@@ -84,9 +84,11 @@ export XAI_API_KEY=...                # xAI (Grok Realtime)
 # Zhipu AI (GLM Realtime)
 export ZHIPU_API_KEY=...
 
-# Bland AI (Oatmeal 1)
-export BLAND_API_KEY=...              # Full-access Bland API key
-export BLAND_OATMEAL_BASE_URL=...     # Optional: defaults to wss://api.bland.ai/v1/oatmeal
+# Bland AI (Oatmeal 1) — direct by default, or routed through intelligence-gateway
+export BLAND_API_KEY=...              # Direct: full-access Bland API key (wss://api.bland.ai/v1/oatmeal)
+export INTELLIGENCE_GATEWAY_URL=...   # Optional IGW fallback when BLAND_API_KEY is unset (https/http/wss/ws)
+export INTELLIGENCE_GATEWAY_API_KEY=... # Optional IGW key (Bearer auth; also fallback for BLAND_OATMEAL_BASE_URL)
+export BLAND_OATMEAL_BASE_URL=...     # Optional: verbatim WebSocket URL override
 export BLAND_OATMEAL_INTERRUPTION=0   # Optional: 0.0-1.0, defaults to 0.0
 
 # AWS Nova models (text and speech-to-speech)

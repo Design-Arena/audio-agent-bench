@@ -38,7 +38,9 @@ from audio_arena.pipelines.bland_oatmeal import (
     BlandOatmealLLMService,
     BlandOatmealPipeline,
     _prepare_bland_pcm16,
+    build_igw_realtime_url,
     fit_instructions_with_history,
+    resolve_bland_connection_config,
 )
 from benchmarks.conversation_bench.system import (
     system_instruction as conversation_system_instruction,
@@ -160,10 +162,20 @@ class BlandOatmealCliAndConfigTests(unittest.TestCase):
 
     def test_create_llm_defaults_and_env_overrides(self):
         pipeline = BlandOatmealPipeline(DummyBenchmark())
-        with patch.dict(os.environ, {"BLAND_API_KEY": "sk-bland-test"}, clear=True):
+        # Direct Bland connection remains default even when IGW vars are also set.
+        with patch.dict(
+            os.environ,
+            {
+                "BLAND_API_KEY": "sk-bland-test",
+                "INTELLIGENCE_GATEWAY_URL": "https://igw.example.com",
+                "INTELLIGENCE_GATEWAY_API_KEY": "igk_unused",
+            },
+            clear=True,
+        ):
             llm = pipeline._create_llm(None, "bland-oatmeal-1")
         self.assertIsInstance(llm, BlandOatmealLLMService)
         self.assertEqual(llm.base_url, BLAND_OATMEAL_DEFAULT_BASE_URL)
+        self.assertEqual(llm.api_key, "sk-bland-test")
         self.assertNotIn("?model=", llm.base_url)
         self.assertEqual(llm._interruption, 0.0)
 
@@ -178,7 +190,82 @@ class BlandOatmealCliAndConfigTests(unittest.TestCase):
         ):
             llm_override = pipeline._create_llm(None, "bland-oatmeal-1")
         self.assertEqual(llm_override.base_url, "wss://igw.example.com/v1/oatmeal")
+        self.assertEqual(llm_override.api_key, "sk-bland-test")
         self.assertEqual(llm_override._interruption, 0.25)
+
+    def test_custom_base_url_falls_back_to_igw_api_key(self):
+        pipeline = BlandOatmealPipeline(DummyBenchmark())
+        with patch.dict(
+            os.environ,
+            {
+                "BLAND_OATMEAL_BASE_URL": "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1&provider=bland",
+                "INTELLIGENCE_GATEWAY_API_KEY": "igk_test_key",
+            },
+            clear=True,
+        ):
+            llm = pipeline._create_llm(None, "bland-oatmeal-1")
+        self.assertEqual(
+            llm.base_url,
+            "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1&provider=bland",
+        )
+        self.assertEqual(llm.api_key, "igk_test_key")
+
+        with (
+            patch.dict(
+                os.environ,
+                {"BLAND_OATMEAL_BASE_URL": "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1"},
+                clear=True,
+            ),
+            self.assertRaisesRegex(OSError, "INTELLIGENCE_GATEWAY_API_KEY"),
+        ):
+            pipeline._create_llm(None, "bland-oatmeal-1")
+
+    def test_igw_realtime_url_construction_and_routing(self):
+        cases = [
+            ("https://igw.example.com", "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1"),
+            ("https://igw.example.com/", "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1"),
+            ("http://localhost:8000", "ws://localhost:8000/v1/realtime?model=bland-oatmeal-1"),
+            ("wss://igw.example.com/v1", "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1"),
+            ("ws://127.0.0.1:9000/v1/realtime", "ws://127.0.0.1:9000/v1/realtime?model=bland-oatmeal-1"),
+            (
+                "https://igw.example.com/proxy?provider=bland",
+                "wss://igw.example.com/proxy/v1/realtime?model=bland-oatmeal-1&provider=bland",
+            ),
+        ]
+        for raw_url, expected in cases:
+            with self.subTest(raw_url=raw_url):
+                self.assertEqual(build_igw_realtime_url(raw_url, model="oatmeal-1"), expected)
+
+        with self.assertRaises(ValueError):
+            build_igw_realtime_url("ftp://igw.example.com")
+
+        pipeline = BlandOatmealPipeline(DummyBenchmark())
+        with patch.dict(
+            os.environ,
+            {
+                "INTELLIGENCE_GATEWAY_URL": "https://igw.example.com",
+                "INTELLIGENCE_GATEWAY_API_KEY": "igk_live_token",
+            },
+            clear=True,
+        ):
+            url, key, mode = resolve_bland_connection_config("bland-oatmeal-1")
+            llm = pipeline._create_llm(None, "bland-oatmeal-1")
+
+        self.assertEqual(url, "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1")
+        self.assertEqual(key, "igk_live_token")
+        self.assertEqual(mode, "intelligence-gateway")
+        self.assertEqual(llm.base_url, "wss://igw.example.com/v1/realtime?model=bland-oatmeal-1")
+        self.assertEqual(llm.api_key, "igk_live_token")
+
+        with (
+            patch.dict(
+                os.environ,
+                {"INTELLIGENCE_GATEWAY_URL": "https://igw.example.com"},
+                clear=True,
+            ),
+            self.assertRaisesRegex(OSError, "INTELLIGENCE_GATEWAY_API_KEY"),
+        ):
+            resolve_bland_connection_config("bland-oatmeal-1")
 
     def test_invalid_interruption_env_raises(self):
         pipeline = BlandOatmealPipeline(DummyBenchmark())
