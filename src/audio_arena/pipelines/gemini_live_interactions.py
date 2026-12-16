@@ -449,10 +449,17 @@ class GeminiLiveInteractionsLLMService(LLMService):
         self._saw_model_output_after_user_end = False
         self._audio_stream_stopped = False
         self._in_flight_tool_calls = 0
+        self._awaiting_post_tool_response = False
+        self._last_tool_result_monotonic: float = 0.0
+        self._post_tool_fallback_secs: float = 10.0
         self._last_audible_audio_monotonic: float = 0.0
         self._last_model_activity_monotonic: float = 0.0
         self._open_transcripts: dict[str, str] = {}
         self._last_cumulative_tokens: int = 0
+
+    def can_generate_metrics(self) -> bool:
+        """Enable Pipecat TTFB, processing, and LLM usage metrics frames."""
+        return True
 
     def set_context(self, context: LLMContext) -> None:
         """Attach the benchmark LLMContext so tool execution always has context."""
@@ -472,6 +479,8 @@ class GeminiLiveInteractionsLLMService(LLMService):
         self._saw_model_transcript_in_turn = False
         self._saw_model_output_after_user_end = False
         self._audio_stream_stopped = False
+        self._awaiting_post_tool_response = False
+        self._last_tool_result_monotonic = 0.0
         self._last_audible_audio_monotonic = 0.0
         self._last_model_activity_monotonic = 0.0
         self._input_pcm_buf.clear()
@@ -539,10 +548,15 @@ class GeminiLiveInteractionsLLMService(LLMService):
                 return
             await ws.send(json.dumps(payload))
 
-    async def _connect(self, *, reconnect_existing: bool = False) -> None:
+    async def _connect(
+        self,
+        *,
+        reconnect_existing: bool = False,
+        emit_error: bool = True,
+    ) -> bool:
         try:
             if self._websocket is not None:
-                return
+                return True
             self._api_session_ready = False
             self._session_ready_event.clear()
             self._websocket = await websockets.connect(
@@ -576,13 +590,16 @@ class GeminiLiveInteractionsLLMService(LLMService):
 
             if self._is_duplex:
                 self._ensure_duplex_keepalive()
+            return True
         except Exception as exc:  # noqa: BLE001
             logger.error(f"[GeminiLiveInteractions] Error connecting: {exc}")
-            await self.push_error(
-                error_msg=f"Gemini Live Interactions connect error: {exc}",
-                exception=exc,
-            )
+            if emit_error:
+                await self.push_error(
+                    error_msg=f"Gemini Live Interactions connect error: {exc}",
+                    exception=exc,
+                )
             self._websocket = None
+            return False
 
     async def _disconnect(self) -> None:
         self._disconnecting = True
@@ -759,10 +776,26 @@ class GeminiLiveInteractionsLLMService(LLMService):
                 )
                 return
 
-            if not self._is_duplex and self._interaction_status in (
-                "in_progress",
-                "requires_action",
-            ):
+            if self._interaction_status == "requires_action":
+                logger.debug(
+                    f"[GeminiLiveInteractions] Deferring turn flush ({reason}): "
+                    "status=requires_action"
+                )
+                return
+
+            if self._awaiting_post_tool_response:
+                elapsed_since_tool = time.monotonic() - self._last_tool_result_monotonic
+                if (
+                    self._interaction_status != "idle"
+                    and elapsed_since_tool < self._post_tool_fallback_secs
+                ):
+                    logger.debug(
+                        f"[GeminiLiveInteractions] Deferring turn flush ({reason}): "
+                        f"awaiting post-tool response ({elapsed_since_tool:.1f}s elapsed)"
+                    )
+                    return
+
+            if not self._is_duplex and self._interaction_status == "in_progress":
                 logger.debug(
                     f"[GeminiLiveInteractions] Deferring turn flush ({reason}): "
                     f"status={self._interaction_status}"
@@ -806,6 +839,8 @@ class GeminiLiveInteractionsLLMService(LLMService):
         self._saw_model_transcript_in_turn = False
         self._saw_model_output_after_user_end = False
         self._audio_stream_stopped = False
+        self._awaiting_post_tool_response = False
+        self._last_tool_result_monotonic = 0.0
 
     def _record_usage_payload(self, usage: Any) -> LLMTokenUsage | None:
         if not isinstance(usage, dict):
@@ -846,6 +881,8 @@ class GeminiLiveInteractionsLLMService(LLMService):
     def _mark_model_activity(self) -> None:
         now = time.monotonic()
         self._last_model_activity_monotonic = now
+        if self._awaiting_post_tool_response:
+            self._awaiting_post_tool_response = False
         if self._turn_user_audio_end_time <= 0 or now >= self._turn_user_audio_end_time - 0.5:
             self._saw_model_output_after_user_end = True
 
@@ -886,7 +923,12 @@ class GeminiLiveInteractionsLLMService(LLMService):
                                 num_channels=GEMINI_CHANNELS,
                             )
                         )
-                    elif self._flush_task is None or self._flush_task.done():
+                    elif (
+                        (self._flush_task is None or self._flush_task.done())
+                        and self._in_flight_tool_calls == 0
+                        and not self._awaiting_post_tool_response
+                        and self._interaction_status != "requires_action"
+                    ):
                         self._schedule_turn_flush(
                             self._duplex_turn_settle_secs,
                             reason="duplex_silence_settle",
@@ -977,6 +1019,8 @@ class GeminiLiveInteractionsLLMService(LLMService):
                 and self._is_duplex
                 and self._saw_model_transcript_in_turn
                 and self._in_flight_tool_calls == 0
+                and not self._awaiting_post_tool_response
+                and self._interaction_status != "requires_action"
             ):
                 self._schedule_turn_flush(
                     self._duplex_turn_settle_secs,
@@ -1015,6 +1059,9 @@ class GeminiLiveInteractionsLLMService(LLMService):
                 else {"status": "success"}
             )
             if not self._disconnecting and self._websocket is not None:
+                self._awaiting_post_tool_response = True
+                self._last_tool_result_monotonic = time.monotonic()
+                self._cancel_flush_task()
                 await self._ws_send(
                     {
                         "event_type": "function_result",
@@ -1027,6 +1074,11 @@ class GeminiLiveInteractionsLLMService(LLMService):
                 logger.info(
                     f"[GeminiLiveInteractions] Sent function_result for "
                     f"name={name}, call_id={call_id}"
+                )
+                # Safety fallback in case the model remains silent after a tool error.
+                self._schedule_turn_flush(
+                    self._post_tool_fallback_secs,
+                    reason="post_tool_response_fallback",
                 )
         except Exception as exc:  # noqa: BLE001
             logger.error(
@@ -1230,19 +1282,6 @@ class GeminiLiveInteractionsLLMService(LLMService):
         await self._handle_ws_close()
 
     async def _reconnect(self, *, same_interaction: bool) -> None:
-        if self._consecutive_reconnect_failures >= self._max_reconnect_attempts:
-            logger.error(
-                f"[GeminiLiveInteractions] Exceeded max reconnect attempts "
-                f"({self._max_reconnect_attempts}); stopping"
-            )
-            await self.push_error(
-                error_msg=(
-                    "Gemini Live Interactions failed to reconnect after "
-                    f"{self._max_reconnect_attempts} consecutive attempts"
-                )
-            )
-            return
-
         if not same_interaction and self._on_reconnecting:
             try:
                 self._on_reconnecting()
@@ -1255,33 +1294,62 @@ class GeminiLiveInteractionsLLMService(LLMService):
         self._should_reconnect_fresh_session = False
         self._cancel_flush_task()
 
-        old_ws = self._websocket
-        self._websocket = None
-        if old_ws is not None:
-            try:
-                await old_ws.close()
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(f"[GeminiLiveInteractions] Ignoring error closing old socket: {exc}")
-
-        if backoff > 0:
-            logger.info(
-                f"[GeminiLiveInteractions] Waiting {backoff:.1f}s before reconnecting"
-            )
-            await asyncio.sleep(backoff)
-
-        await self._connect(reconnect_existing=same_interaction)
-        ready = await self.wait_for_session_ready(timeout=15.0)
-        if ready:
-            self._consecutive_reconnect_failures = 0
-            if not same_interaction and self._on_reconnected:
+        while (
+            not self._disconnecting
+            and not self._fatal_error
+            and self._consecutive_reconnect_failures < self._max_reconnect_attempts
+        ):
+            old_ws = self._websocket
+            self._websocket = None
+            if old_ws is not None:
                 try:
-                    self._on_reconnected()
+                    await old_ws.close()
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        f"[GeminiLiveInteractions] Error in on_reconnected: {exc}"
+                    logger.debug(
+                        f"[GeminiLiveInteractions] Ignoring error closing old socket: {exc}"
                     )
-        else:
+
+            if backoff > 0:
+                logger.info(
+                    f"[GeminiLiveInteractions] Waiting {backoff:.1f}s before reconnecting"
+                )
+                await asyncio.sleep(backoff)
+
+            connected = await self._connect(
+                reconnect_existing=same_interaction,
+                emit_error=False,
+            )
+            ready = connected and await self.wait_for_session_ready(timeout=15.0)
+            if ready:
+                self._consecutive_reconnect_failures = 0
+                if not same_interaction and self._on_reconnected:
+                    try:
+                        self._on_reconnected()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            f"[GeminiLiveInteractions] Error in on_reconnected: {exc}"
+                        )
+                return
+
             self._consecutive_reconnect_failures += 1
+            logger.warning(
+                f"[GeminiLiveInteractions] Reconnect attempt "
+                f"{self._consecutive_reconnect_failures}/{self._max_reconnect_attempts} failed"
+            )
+            backoff = min(2.0 * (2 ** (self._consecutive_reconnect_failures - 1)), 16.0)
+
+        if not self._disconnecting and not self._fatal_error:
+            logger.error(
+                f"[GeminiLiveInteractions] Exceeded max reconnect attempts "
+                f"({self._max_reconnect_attempts}); stopping"
+            )
+            await self.push_error(
+                error_msg=(
+                    "Gemini Live Interactions failed to reconnect after "
+                    f"{self._max_reconnect_attempts} consecutive attempts"
+                ),
+                fatal=True,
+            )
 
     async def _handle_ws_close(self) -> None:
         if self._disconnecting or self._fatal_error:
