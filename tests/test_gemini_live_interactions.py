@@ -50,6 +50,7 @@ from audio_arena.pipelines.gemini_live_interactions import (
     resolve_gemini_live_api_key,
     resolve_gemini_live_thinking_level,
 )
+from audio_arena.processors.audio_buffer import WallClockAlignedAudioBufferProcessor
 
 
 def make_sine_pcm16(
@@ -492,6 +493,100 @@ class GeminiLiveInteractionsProtocolTests(unittest.IsolatedAsyncioTestCase):
         gate.set_pending_transcript("Booked for Tuesday at 2 PM.")
         await asyncio.sleep(0.05)
         self.assertEqual(received, ["Booked for Tuesday at 2 PM."])
+
+    async def test_can_generate_metrics_and_audio_buffer_no_double_pad(self):
+        service = make_service(model=GEMINI_LIVE_1_MODEL)
+        self.assertTrue(service.can_generate_metrics())
+
+        buf = WallClockAlignedAudioBufferProcessor(sample_rate=24000, num_channels=2)
+        target = bytearray(b"\x01\x02")
+        buf._sync_buffer_to_position(target, 100)
+        self.assertEqual(bytes(target), b"\x01\x02")
+
+    async def test_duplex_does_not_cutoff_pre_tool_filler_before_post_tool_speech(self):
+        service = make_service(
+            model=GEMINI_LIVE_DUPLEX_1_MODEL,
+            duplex_silence_passthrough_secs=0.01,
+            duplex_turn_settle_secs=0.03,
+            get_last_tool_result=lambda: {"slots": ["09:00", "15:15"]},
+        )
+        ws = FakeWebSocket()
+        service._websocket = ws
+        service.run_function_calls = AsyncMock()
+        service.begin_turn(time.monotonic() - 0.1)
+
+        tone_b64 = base64.b64encode(
+            make_sine_pcm16(sample_rate=GEMINI_OUTPUT_SAMPLE_RATE, duration_secs=0.05)
+        ).decode("ascii")
+        silence_b64 = base64.b64encode(bytes(2400)).decode("ascii")
+
+        # 1. Pre-tool filler speech
+        await service._handle_output_audio_append(
+            {"event_type": "output.audio.append", "data": tone_b64}
+        )
+        await service._handle_transcript_event(
+            "output.transcript.start",
+            {"event_type": "output.transcript.start", "transcript_id": "m1", "source": "model"},
+        )
+        await service._handle_transcript_event(
+            "output.transcript.delta",
+            {
+                "event_type": "output.transcript.delta",
+                "transcript_id": "m1",
+                "transcription_type": "final",
+                "text": "Let me check Monday availability.",
+            },
+        )
+        # 2. Tool call executes & server enters in_progress
+        await service._handle_function_call(
+            {
+                "event_type": "function_call",
+                "call_id": "fc_9",
+                "name": "check_availability",
+                "arguments": {"date": "2025-01-13"},
+            }
+        )
+        await service._handle_status_update(
+            {"event_type": "interaction.status_update", "status": "in_progress"}
+        )
+        # 3. Continuous silence chunks arrive while model digests tool result
+        await asyncio.sleep(0.02)
+        await service._handle_output_audio_append(
+            {"event_type": "output.audio.append", "data": silence_b64}
+        )
+        await asyncio.sleep(0.06)
+        # Must NOT have prematurely flushed on pre-tool silence!
+        self.assertFalse(
+            any(isinstance(f, TTSStoppedFrame) for f in service.pushed_frames)
+        )
+
+        # 4. Post-tool answer arrives and settles
+        await service._handle_output_audio_append(
+            {"event_type": "output.audio.append", "data": tone_b64}
+        )
+        await service._handle_transcript_event(
+            "output.transcript.delta",
+            {
+                "event_type": "output.transcript.delta",
+                "transcript_id": "m1",
+                "transcription_type": "final",
+                "text": " Dr. Perry has 9:00 AM and Dr. Barry has 3:15 PM.",
+            },
+        )
+        await service._handle_transcript_event(
+            "output.transcript.stop",
+            {"event_type": "output.transcript.stop", "transcript_id": "m1"},
+        )
+        await asyncio.sleep(0.08)
+
+        self.assertTrue(
+            any(isinstance(f, TTSStoppedFrame) for f in service.pushed_frames)
+        )
+        full_text = "".join(
+            f.text for f in service.pushed_frames if isinstance(f, TTSTextFrame)
+        )
+        self.assertIn("Let me check Monday availability.", full_text)
+        self.assertIn("Dr. Perry has 9:00 AM", full_text)
 
     async def test_end_to_end_loopback_websocket_roundtrip(self):
         received_headers = {}

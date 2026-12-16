@@ -22,16 +22,14 @@ class WallClockAlignedAudioBufferProcessor(AudioBufferProcessor):
     """
 
     def _compute_silence(self, from_time: float) -> bytes:
-        """Override to disable automatic silence insertion.
-
-        The base class inserts silence for gaps >= 1 second between frames.
-        We disable this because NullAudioOutputTransport handles all silence
-        insertion with < 10ms precision.
-
-        Args:
-            from_time: The timestamp of the last audio frame (unused).
-
-        Returns:
-            Empty bytes (no silence).
-        """
+        """Override to disable automatic silence insertion (older Pipecat versions)."""
         return b""
+
+    def _sync_buffer_to_position(self, buffer: bytearray, target_position: int) -> None:
+        """Override to disable automatic buffer padding in pipecat-ai >= 0.0.101.
+
+        NullAudioOutputTransport already inserts wall-clock aligned silence frames
+        for both user and bot audio tracks; Pipecat's built-in cross-buffer sync
+        would double-pad silence and cause timeline drift in conversation.wav.
+        """
+        return
