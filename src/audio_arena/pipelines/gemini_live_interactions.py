@@ -548,10 +548,15 @@ class GeminiLiveInteractionsLLMService(LLMService):
                 return
             await ws.send(json.dumps(payload))
 
-    async def _connect(self, *, reconnect_existing: bool = False) -> None:
+    async def _connect(
+        self,
+        *,
+        reconnect_existing: bool = False,
+        emit_error: bool = True,
+    ) -> bool:
         try:
             if self._websocket is not None:
-                return
+                return True
             self._api_session_ready = False
             self._session_ready_event.clear()
             self._websocket = await websockets.connect(
@@ -585,13 +590,16 @@ class GeminiLiveInteractionsLLMService(LLMService):
 
             if self._is_duplex:
                 self._ensure_duplex_keepalive()
+            return True
         except Exception as exc:  # noqa: BLE001
             logger.error(f"[GeminiLiveInteractions] Error connecting: {exc}")
-            await self.push_error(
-                error_msg=f"Gemini Live Interactions connect error: {exc}",
-                exception=exc,
-            )
+            if emit_error:
+                await self.push_error(
+                    error_msg=f"Gemini Live Interactions connect error: {exc}",
+                    exception=exc,
+                )
             self._websocket = None
+            return False
 
     async def _disconnect(self) -> None:
         self._disconnecting = True
@@ -1274,19 +1282,6 @@ class GeminiLiveInteractionsLLMService(LLMService):
         await self._handle_ws_close()
 
     async def _reconnect(self, *, same_interaction: bool) -> None:
-        if self._consecutive_reconnect_failures >= self._max_reconnect_attempts:
-            logger.error(
-                f"[GeminiLiveInteractions] Exceeded max reconnect attempts "
-                f"({self._max_reconnect_attempts}); stopping"
-            )
-            await self.push_error(
-                error_msg=(
-                    "Gemini Live Interactions failed to reconnect after "
-                    f"{self._max_reconnect_attempts} consecutive attempts"
-                )
-            )
-            return
-
         if not same_interaction and self._on_reconnecting:
             try:
                 self._on_reconnecting()
@@ -1299,33 +1294,62 @@ class GeminiLiveInteractionsLLMService(LLMService):
         self._should_reconnect_fresh_session = False
         self._cancel_flush_task()
 
-        old_ws = self._websocket
-        self._websocket = None
-        if old_ws is not None:
-            try:
-                await old_ws.close()
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(f"[GeminiLiveInteractions] Ignoring error closing old socket: {exc}")
-
-        if backoff > 0:
-            logger.info(
-                f"[GeminiLiveInteractions] Waiting {backoff:.1f}s before reconnecting"
-            )
-            await asyncio.sleep(backoff)
-
-        await self._connect(reconnect_existing=same_interaction)
-        ready = await self.wait_for_session_ready(timeout=15.0)
-        if ready:
-            self._consecutive_reconnect_failures = 0
-            if not same_interaction and self._on_reconnected:
+        while (
+            not self._disconnecting
+            and not self._fatal_error
+            and self._consecutive_reconnect_failures < self._max_reconnect_attempts
+        ):
+            old_ws = self._websocket
+            self._websocket = None
+            if old_ws is not None:
                 try:
-                    self._on_reconnected()
+                    await old_ws.close()
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        f"[GeminiLiveInteractions] Error in on_reconnected: {exc}"
+                    logger.debug(
+                        f"[GeminiLiveInteractions] Ignoring error closing old socket: {exc}"
                     )
-        else:
+
+            if backoff > 0:
+                logger.info(
+                    f"[GeminiLiveInteractions] Waiting {backoff:.1f}s before reconnecting"
+                )
+                await asyncio.sleep(backoff)
+
+            connected = await self._connect(
+                reconnect_existing=same_interaction,
+                emit_error=False,
+            )
+            ready = connected and await self.wait_for_session_ready(timeout=15.0)
+            if ready:
+                self._consecutive_reconnect_failures = 0
+                if not same_interaction and self._on_reconnected:
+                    try:
+                        self._on_reconnected()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            f"[GeminiLiveInteractions] Error in on_reconnected: {exc}"
+                        )
+                return
+
             self._consecutive_reconnect_failures += 1
+            logger.warning(
+                f"[GeminiLiveInteractions] Reconnect attempt "
+                f"{self._consecutive_reconnect_failures}/{self._max_reconnect_attempts} failed"
+            )
+            backoff = min(2.0 * (2 ** (self._consecutive_reconnect_failures - 1)), 16.0)
+
+        if not self._disconnecting and not self._fatal_error:
+            logger.error(
+                f"[GeminiLiveInteractions] Exceeded max reconnect attempts "
+                f"({self._max_reconnect_attempts}); stopping"
+            )
+            await self.push_error(
+                error_msg=(
+                    "Gemini Live Interactions failed to reconnect after "
+                    f"{self._max_reconnect_attempts} consecutive attempts"
+                ),
+                fatal=True,
+            )
 
     async def _handle_ws_close(self) -> None:
         if self._disconnecting or self._fatal_error:

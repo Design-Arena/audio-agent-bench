@@ -467,6 +467,46 @@ class GeminiLiveInteractionsProtocolTests(unittest.IsolatedAsyncioTestCase):
 
         service._reconnect.assert_awaited_once_with(same_interaction=True)
 
+    async def test_reconnect_retries_after_connect_failure_and_recovers(self):
+        reconnected = []
+        service = make_service(
+            model=GEMINI_LIVE_1_MODEL,
+            max_reconnect_attempts=3,
+            on_reconnected=lambda: reconnected.append(True),
+        )
+        attempts = {"n": 0}
+
+        async def flaky_connect(*, reconnect_existing=False, emit_error=True):
+            attempts["n"] += 1
+            if attempts["n"] < 2:
+                return False
+            service._api_session_ready = True
+            service._session_ready_event.set()
+            return True
+
+        service._connect = flaky_connect
+        with patch("audio_arena.pipelines.gemini_live_interactions.asyncio.sleep", AsyncMock()):
+            await service._reconnect(same_interaction=False)
+
+        self.assertEqual(attempts["n"], 2)
+        self.assertEqual(service._consecutive_reconnect_failures, 0)
+        self.assertEqual(reconnected, [True])
+        self.assertEqual(service.pushed_errors, [])
+
+    async def test_reconnect_exhausts_attempts_and_pushes_error(self):
+        service = make_service(
+            model=GEMINI_LIVE_1_MODEL,
+            max_reconnect_attempts=2,
+        )
+        service._connect = AsyncMock(return_value=False)
+        with patch("audio_arena.pipelines.gemini_live_interactions.asyncio.sleep", AsyncMock()):
+            await service._reconnect(same_interaction=False)
+
+        self.assertEqual(service._connect.await_count, 2)
+        self.assertEqual(service._consecutive_reconnect_failures, 2)
+        self.assertEqual(len(service.pushed_errors), 1)
+        self.assertIn("2 consecutive attempts", service.pushed_errors[0])
+
     async def test_fatal_error_pushes_error_and_stops_loop(self):
         service = make_service(model=GEMINI_LIVE_DUPLEX_1_MODEL)
         keep_open = await service._handle_error_event(
