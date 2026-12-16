@@ -13,6 +13,7 @@ Available pipelines:
 - GLMRealtimePipeline: For Zhipu AI GLM-Realtime speech-to-speech service
 - NovaSonicPipeline: For AWS Nova Sonic speech-to-speech service
 - BlandOatmealPipeline: For Bland AI Oatmeal 1 speech-to-speech service
+- GeminiLiveInteractionsPipeline: For Gemini Live 1 & Gemini Live Duplex 1 (Live Interactions API)
 """
 
 from audio_arena.pipelines.base import BasePipeline
@@ -39,6 +40,11 @@ from audio_arena.pipelines.bland_oatmeal import (
     BlandOatmealPipeline,
     BlandOatmealLLMService,
 )
+from audio_arena.pipelines.gemini_live_interactions import (
+    GeminiLiveInteractionsPipeline,
+    GeminiLiveInteractionsLLMService,
+    GeminiLiveInteractionsTurnGate,
+)
 
 __all__ = [
     "BasePipeline",
@@ -55,4 +61,7 @@ __all__ = [
     "NovaSonicTurnGate",
     "BlandOatmealPipeline",
     "BlandOatmealLLMService",
+    "GeminiLiveInteractionsPipeline",
+    "GeminiLiveInteractionsLLMService",
+    "GeminiLiveInteractionsTurnGate",
 ]

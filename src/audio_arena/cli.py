@@ -59,6 +59,9 @@ MODEL_ALIASES: dict[str, tuple[str, Optional[str], Optional[str]]] = {
     "bland-oatmeal-1":   ("bland-oatmeal-1",                   None,               "bland-oatmeal"),
     "oatmeal-1":         ("bland-oatmeal-1",                   None,               "bland-oatmeal"),
     "oatmeal":           ("bland-oatmeal-1",                   None,               "bland-oatmeal"),
+    "gemini-live-1":     ("gemini-live-1",                     None,               "gemini-live-interactions"),
+    "gemini-live-duplex-1": ("gemini-live-duplex-1",           None,               "gemini-live-interactions"),
+    "gemini-duplex-1":   ("gemini-live-duplex-1",              None,               "gemini-live-interactions"),
 }
 
 
@@ -73,6 +76,7 @@ PIPELINE_CLASSES = {
     "glm-realtime": "audio_arena.pipelines.glm_realtime.GLMRealtimePipeline",
     "nova-sonic": "audio_arena.pipelines.nova_sonic.NovaSonicPipeline",
     "bland-oatmeal": "audio_arena.pipelines.bland_oatmeal.BlandOatmealPipeline",
+    "gemini-live-interactions": "audio_arena.pipelines.gemini_live_interactions.GeminiLiveInteractionsPipeline",
 }
 
 REHYDRATED_TURN_RUNS_DIRNAME = "turn_runs"
@@ -186,6 +190,13 @@ def infer_pipeline(model: str) -> str:
     # Bland AI Oatmeal 1 uses dedicated pipeline for Oatmeal WebSocket protocol
     if "oatmeal" in m:
         return "bland-oatmeal"
+    # Gemini Live 1 & Gemini Live Duplex 1 use Google's Live Interactions API
+    if (
+        m.startswith("gemini-live-1")
+        or m.startswith("gemini-live-duplex")
+        or m.startswith("gemini-duplex")
+    ):
+        return "gemini-live-interactions"
     if "realtime" in m:
         return "realtime"
     if "native-audio" in m or "live" in m:
@@ -209,9 +220,19 @@ def get_disable_vad_status_messages(
     if not disable_vad:
         return []
 
+    if pipeline_type == "gemini-live-interactions":
+        if "duplex" in model.lower():
+            return [
+                f"[disable-vad] Ignored: model '{model}' uses mandatory full-duplex turn-taking (manual VAD is unsupported).",
+            ]
+        return [
+            "[disable-vad] Active: manual VAD (vad_mode='manual') enabled for Gemini Live Interactions.",
+            "[disable-vad] Active: using input.audio.activity_start/activity_end turn handling.",
+        ]
+
     if pipeline_type != "realtime":
         return [
-            "[disable-vad] Ignored: --disable-vad only applies to the realtime pipeline.",
+            "[disable-vad] Ignored: --disable-vad only applies to the realtime or gemini-live-interactions pipeline.",
         ]
 
     service_name = (service or "").lower()
@@ -441,7 +462,7 @@ def cli():
 @click.option("--service", help="Service class name or alias (e.g., openai, anthropic)")
 @click.option(
     "--pipeline",
-    help="Pipeline type (text, realtime, grok-realtime, glm-realtime, nova-sonic, bland-oatmeal). Auto-detected if not specified.",
+    help="Pipeline type (text, realtime, grok-realtime, glm-realtime, nova-sonic, bland-oatmeal, gemini-live-interactions). Auto-detected if not specified.",
 )
 @click.option("--only-turns", help="Comma-separated turn indices to run (e.g., 0,1,2)")
 @click.option(
@@ -484,8 +505,10 @@ def run(
     """Run a benchmark against an LLM.
 
     Model aliases (auto-fill service & pipeline):
-        gpt-realtime, gemini-native-audio, ultravox, grok-realtime, glm-realtime-flash,
-        glm-realtime-air, nova-sonic, bland-oatmeal-1 (aliases: oatmeal-1, oatmeal)
+        gpt-realtime, gemini-native-audio, gemini-3.1-flash, gemini-live-1,
+        gemini-live-duplex-1 (alias: gemini-duplex-1), ultravox, grok-realtime,
+        glm-realtime-flash, glm-realtime-air, nova-sonic, bland-oatmeal-1
+        (aliases: oatmeal-1, oatmeal)
 
     Examples:
         uv run audio-arena run conversation_bench --model gpt-realtime

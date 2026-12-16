@@ -77,7 +77,9 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export OPENAI_API_KEY=sk-...         # Required for OpenAI judge override and OpenAI models
 
 # Model provider keys (set whichever you need)
-export GOOGLE_API_KEY=...             # Google (Gemini text and Gemini Live)
+export GOOGLE_API_KEY=...             # Google (Gemini text, Gemini Live, Gemini Live 1, Gemini Live Duplex 1; GEMINI_API_KEY also supported for Live Interactions)
+export GEMINI_LIVE_THINKING_LEVEL=... # Optional: minimal/low/medium/high for gemini-live-1; low/medium/high for gemini-live-duplex-1
+export GEMINI_LIVE_VOICE=Fola         # Optional: preset voice name for Gemini Live Interactions (default: Fola)
 export ULTRAVOX_API_KEY=...           # Ultravox
 export XAI_API_KEY=...                # xAI (Grok Realtime)
 
@@ -131,6 +133,11 @@ uv run audio-arena run appointment_bench --model glm-realtime-air
 # Bland AI Oatmeal 1
 uv run audio-arena run appointment_bench --model bland-oatmeal-1
 uv run audio-arena run appointment_bench --model bland-oatmeal-1 --rehydrate --parallel 2
+
+# Google Gemini Live 1 & Gemini Live Duplex 1 (Live Interactions API)
+uv run audio-arena run appointment_bench --model gemini-live-1
+uv run audio-arena run appointment_bench --model gemini-live-duplex-1
+uv run audio-arena run appointment_bench --model gemini-live-duplex-1 --rehydrate --parallel 4
 
 # Debug with limited turns
 uv run audio-arena run appointment_bench --model gpt-4o --service openai --only-turns 0,1,2
@@ -293,6 +300,7 @@ uv run audio-arena run conversation_bench \
 | `glm-realtime` | Zhipu AI GLM Realtime | `glm*realtime*` |
 | `nova-sonic` | AWS Nova Sonic | `*nova-sonic*`, `*nova_sonic*` |
 | `bland-oatmeal` | Bland AI Oatmeal 1 | `*oatmeal*` |
+| `gemini-live-interactions` | Google Gemini Live 1 & Gemini Live Duplex 1 | `gemini-live-1*`, `gemini-live-duplex*`, `gemini-duplex*` |
 
 ## Output Structure
 
