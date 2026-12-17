@@ -21,15 +21,19 @@ from loguru import logger
 
 from pipecat.frames.frames import LLMFullResponseEndFrame
 from pipecat.processors.frame_processor import FrameProcessor
-from pipecat.services.llm_service import FunctionCallFromLLM
 from pipecat.services.openai.realtime import events as rt_events
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 
-from audio_arena.pipelines.openai_realtime import ReconnectOnDisconnectMixin
+from audio_arena.pipelines.openai_realtime import (
+    ReconnectOnDisconnectMixin,
+    SyncToolResultMixin,
+)
 from audio_arena.pipelines.realtime import RealtimePipeline
 
 
-class XAIRealtimeLLMService(ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService):
+class XAIRealtimeLLMService(
+    SyncToolResultMixin, ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService
+):
     """xAI Grok Voice Agent API service.
 
     Extends OpenAI Realtime service to handle xAI-specific protocol differences:
@@ -100,24 +104,15 @@ class XAIRealtimeLLMService(ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService
 
                 try:
                     args = json.loads(arguments_str)
-                    function_calls = [
-                        FunctionCallFromLLM(
-                            context=self._context,
-                            tool_call_id=call_id,
-                            function_name=func_name,
-                            arguments=args,
-                        )
-                    ]
-                    await self.run_function_calls(function_calls)
+                    tool_result = await self._execute_function_call_and_get_result(
+                        call_id=call_id,
+                        function_name=func_name,
+                        arguments=args,
+                    )
                     function_call_ids_handled.append(call_id)
                     logger.info(f"[xAI] Executed function call: {func_name}")
 
                     # Send this tool's result to xAI so the model gets it before continuing.
-                    tool_result = (
-                        self._get_last_tool_result()
-                        if self._get_last_tool_result
-                        else {"status": "success"}
-                    )
                     output_json = json.dumps(tool_result)
                     create_ev = rt_events.ConversationItemCreateEvent(
                         item=rt_events.ConversationItem(

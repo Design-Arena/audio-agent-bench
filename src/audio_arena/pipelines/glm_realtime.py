@@ -32,11 +32,13 @@ from loguru import logger
 
 from pipecat.frames.frames import LLMFullResponseEndFrame
 from pipecat.processors.frame_processor import FrameProcessor
-from pipecat.services.llm_service import FunctionCallFromLLM
 from pipecat.services.openai.realtime import events as rt_events
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 
-from audio_arena.pipelines.openai_realtime import ReconnectOnDisconnectMixin
+from audio_arena.pipelines.openai_realtime import (
+    ReconnectOnDisconnectMixin,
+    SyncToolResultMixin,
+)
 from audio_arena.pipelines.realtime import RealtimePipeline
 
 _GLM_AUDIO_FLUSH_INTERVAL = 0.250  # 250ms → 4 sends/sec; GLM VAD needs larger chunks
@@ -115,7 +117,9 @@ def _pcm_to_wav(pcm_bytes: bytes) -> bytes:
     return buf.getvalue()
 
 
-class GLMRealtimeLLMService(ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService):
+class GLMRealtimeLLMService(
+    SyncToolResultMixin, ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService
+):
     """Zhipu GLM-Realtime speech-to-speech API service.
 
     Extends OpenAI Realtime service to handle GLM-specific protocol differences:
@@ -320,23 +324,14 @@ class GLMRealtimeLLMService(ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService
 
             try:
                 args = json.loads(arguments_str)
-                function_calls = [
-                    FunctionCallFromLLM(
-                        context=self._context,
-                        tool_call_id=call_id,
-                        function_name=func_name,
-                        arguments=args,
-                    )
-                ]
-                await self.run_function_calls(function_calls)
+                tool_result = await self._execute_function_call_and_get_result(
+                    call_id=call_id,
+                    function_name=func_name,
+                    arguments=args,
+                )
                 function_call_ids_handled.append(call_id)
                 logger.info(f"[GLM] Executed function call: {func_name}")
 
-                tool_result = (
-                    self._get_last_tool_result()
-                    if self._get_last_tool_result
-                    else {"status": "success"}
-                )
                 output_json = json.dumps(tool_result)
                 create_ev = rt_events.ConversationItemCreateEvent(
                     item=rt_events.ConversationItem(

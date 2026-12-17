@@ -12,13 +12,99 @@ import asyncio
 import json
 import time
 import uuid
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from loguru import logger
 
+from pipecat.frames.frames import Frame, FunctionCallResultFrame
 from pipecat.services.llm_service import FunctionCallFromLLM
 from pipecat.services.openai.realtime import events as rt_events
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
+
+
+class SyncToolResultMixin:
+    """Synchronize explicit WebSocket tool-result delivery with Pipecat async tool handlers.
+
+    In ``pipecat-ai==0.0.101``, ``LLMService.run_function_calls()`` schedules
+    ``_run_function_call()`` as background tasks and returns immediately before
+    the registered handler executes. Reading a shared ``_last_tool_result`` right
+    after ``await self.run_function_calls(...)`` therefore races ahead of the
+    handler and sends a stale result from the previous tool call.
+
+    This mixin intercepts ``broadcast_frame(FunctionCallResultFrame, ...)`` and
+    awaits a per-``tool_call_id`` future so each tool call delivers its own
+    exact result payload.
+    """
+
+    def _get_pending_tool_futures(self) -> dict[str, asyncio.Future[Any]]:
+        futures = getattr(self, "_pending_tool_futures", None)
+        if futures is None:
+            futures = {}
+            self._pending_tool_futures = futures
+        return futures
+
+    def _cancel_pending_tool_futures(self) -> None:
+        futures = getattr(self, "_pending_tool_futures", None)
+        if not futures:
+            return
+        for fut in futures.values():
+            if not fut.done():
+                fut.cancel()
+        futures.clear()
+
+    async def broadcast_frame(self, frame_cls: type[Frame], **kwargs: Any):
+        await super().broadcast_frame(frame_cls, **kwargs)  # type: ignore[misc]
+        if frame_cls is FunctionCallResultFrame:
+            tracking_id = str(kwargs.get("tool_call_id") or "")
+            fut = self._get_pending_tool_futures().get(tracking_id)
+            if fut is not None and not fut.done():
+                fut.set_result(kwargs.get("result"))
+
+    async def _execute_function_call_and_get_result(
+        self,
+        *,
+        call_id: str,
+        function_name: str,
+        arguments: dict[str, Any],
+        timeout: float = 15.0,
+    ) -> Any:
+        """Run a function call through Pipecat and await its exact result payload."""
+        completed = getattr(self, "_completed_tool_calls", None)
+        if isinstance(completed, set) and call_id:
+            completed.add(call_id)
+
+        functions = getattr(self, "_functions", None)
+        use_live_future = isinstance(functions, dict) and (
+            function_name in functions or None in functions
+        )
+        result_future: asyncio.Future[Any] | None = None
+        tracking_id = call_id
+        if use_live_future:
+            result_future = asyncio.get_running_loop().create_future()
+            tracking_id = call_id or f"anon_{id(result_future)}"
+            self._get_pending_tool_futures()[tracking_id] = result_future
+
+        try:
+            function_calls = [
+                FunctionCallFromLLM(
+                    context=self._context,  # type: ignore[attr-defined]
+                    tool_call_id=tracking_id,
+                    function_name=function_name,
+                    arguments=arguments,
+                )
+            ]
+            await self.run_function_calls(function_calls)  # type: ignore[attr-defined]
+
+            if result_future is not None:
+                tool_result = await asyncio.wait_for(result_future, timeout=timeout)
+                if tool_result is not None:
+                    return tool_result
+
+            getter = getattr(self, "_get_last_tool_result", None)
+            return getter() if getter is not None else {"status": "success"}
+        finally:
+            if result_future is not None:
+                self._get_pending_tool_futures().pop(tracking_id, None)
 
 
 class ReconnectOnDisconnectMixin:
@@ -56,6 +142,10 @@ class ReconnectOnDisconnectMixin:
                 self._on_reconnecting()
             except Exception as e:
                 logger.warning(f"Error in on_reconnecting callback: {e}")
+
+        cancel_futures = getattr(self, "_cancel_pending_tool_futures", None)
+        if callable(cancel_futures):
+            cancel_futures()
 
         self._api_session_ready = False
         old_ws = self._websocket
@@ -107,7 +197,9 @@ class ReconnectOnDisconnectMixin:
             logger.info(f"WebSocket closed normally (code={close_code})")
 
 
-class OpenAIRealtimeLLMServiceExplicitToolResult(ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService):
+class OpenAIRealtimeLLMServiceExplicitToolResult(
+    SyncToolResultMixin, ReconnectOnDisconnectMixin, OpenAIRealtimeLLMService
+):
     """OpenAI Realtime service that explicitly sends tool results to the API.
 
     Completely takes over function call handling to avoid the
@@ -279,19 +371,11 @@ class OpenAIRealtimeLLMServiceExplicitToolResult(ReconnectOnDisconnectMixin, Ope
             function_call_item = self._pending_function_calls.get(call_id)
             if function_call_item:
                 del self._pending_function_calls[call_id]
-                # Mark the call as completed before run_function_calls() returns so
-                # the base class does not try to auto-send the tool result itself.
-                self._completed_tool_calls.add(call_id)
-
-                function_calls = [
-                    FunctionCallFromLLM(
-                        context=self._context,
-                        tool_call_id=call_id,
-                        function_name=function_call_item.name,
-                        arguments=args,
-                    )
-                ]
-                await self.run_function_calls(function_calls)
+                tool_result = await self._execute_function_call_and_get_result(
+                    call_id=call_id,
+                    function_name=function_call_item.name,
+                    arguments=args,
+                )
                 logger.debug(f"[OpenAI Realtime] Processed function call: {function_call_item.name}")
             else:
                 logger.warning(f"[OpenAI Realtime] No tracked function call for call_id: {call_id}")
@@ -300,11 +384,6 @@ class OpenAIRealtimeLLMServiceExplicitToolResult(ReconnectOnDisconnectMixin, Ope
             logger.error(f"[OpenAI Realtime] Failed to process function call: {e}")
             return
 
-        tool_result = (
-            self._get_last_tool_result()
-            if self._get_last_tool_result
-            else {"status": "success"}
-        )
         output_json = json.dumps(tool_result)
         tool_output_item_id = uuid.uuid4().hex
         self._pending_tool_output_item_ids.add(tool_output_item_id)
