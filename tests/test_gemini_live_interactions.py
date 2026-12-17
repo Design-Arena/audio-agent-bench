@@ -453,6 +453,70 @@ class GeminiLiveInteractionsProtocolTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_function_call_waits_for_async_pipecat_handler_result_no_stale_race(self):
+        """Verify each tool call sends its own async handler result, never a prior call's."""
+        last_result = {"status": "stale_initial"}
+        service = make_service(
+            model=GEMINI_LIVE_1_MODEL,
+            get_last_tool_result=lambda: last_result,
+        )
+        ws = FakeWebSocket()
+        service._websocket = ws
+        service.create_task = lambda coro, **kw: asyncio.create_task(coro)
+
+        async def fake_cancel_task(task):
+            task.cancel()
+
+        service.cancel_task = fake_cancel_task
+
+        async def async_catchall(params):
+            await asyncio.sleep(0.02)
+            nonlocal last_result
+            if params.function_name == "book_hotel":
+                last_result = {"status": "not_available", "reason": "early_call"}
+            else:
+                last_result = {"status": "sent", "message_id": "MSG-4402"}
+            await params.result_callback(last_result)
+
+        service.register_function(None, async_catchall)
+
+        await service._handle_function_call(
+            {
+                "event_type": "function_call",
+                "call_id": "fc_1",
+                "name": "book_hotel",
+                "arguments": {"hotel": "Manhattan House"},
+            }
+        )
+        await service._handle_function_call(
+            {
+                "event_type": "function_call",
+                "call_id": "fc_2",
+                "name": "send_email",
+                "arguments": {"to": "alex@example.com"},
+            }
+        )
+
+        self.assertEqual(
+            ws.sent,
+            [
+                {
+                    "event_type": "function_result",
+                    "call_id": "fc_1",
+                    "name": "book_hotel",
+                    "is_error": False,
+                    "result": {"status": "not_available", "reason": "early_call"},
+                },
+                {
+                    "event_type": "function_result",
+                    "call_id": "fc_2",
+                    "name": "send_email",
+                    "is_error": False,
+                    "result": {"status": "sent", "message_id": "MSG-4402"},
+                },
+            ],
+        )
+
     async def test_requires_reconnection_reconnects_same_interaction(self):
         service = make_service(model=GEMINI_LIVE_DUPLEX_1_MODEL)
         service._interaction_id = "int_existing_77"

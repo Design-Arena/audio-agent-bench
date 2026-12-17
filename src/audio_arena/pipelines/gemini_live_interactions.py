@@ -41,6 +41,7 @@ from pipecat.frames.frames import (
     CancelFrame,
     EndFrame,
     Frame,
+    FunctionCallResultFrame,
     InputAudioRawFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
@@ -456,10 +457,19 @@ class GeminiLiveInteractionsLLMService(LLMService):
         self._last_model_activity_monotonic: float = 0.0
         self._open_transcripts: dict[str, str] = {}
         self._last_cumulative_tokens: int = 0
+        self._pending_tool_futures: dict[str, asyncio.Future[Any]] = {}
 
     def can_generate_metrics(self) -> bool:
         """Enable Pipecat TTFB, processing, and LLM usage metrics frames."""
         return True
+
+    async def broadcast_frame(self, frame_cls: type[Frame], **kwargs):
+        await super().broadcast_frame(frame_cls, **kwargs)
+        if frame_cls is FunctionCallResultFrame:
+            tracking_id = str(kwargs.get("tool_call_id") or "")
+            fut = self._pending_tool_futures.get(tracking_id)
+            if fut is not None and not fut.done():
+                fut.set_result(kwargs.get("result"))
 
     def set_context(self, context: LLMContext) -> None:
         """Attach the benchmark LLMContext so tool execution always has context."""
@@ -604,6 +614,10 @@ class GeminiLiveInteractionsLLMService(LLMService):
     async def _disconnect(self) -> None:
         self._disconnecting = True
         self._cancel_flush_task()
+        for fut in self._pending_tool_futures.values():
+            if not fut.done():
+                fut.cancel()
+        self._pending_tool_futures.clear()
         if self._keepalive_task and not self._keepalive_task.done():
             self._keepalive_task.cancel()
             try:
@@ -1042,22 +1056,44 @@ class GeminiLiveInteractionsLLMService(LLMService):
             f"[GeminiLiveInteractions] Executing function_call: "
             f"name={name}, call_id={call_id}, args={args}"
         )
+        # Pipecat's LLMService.run_function_calls() schedules handler tasks in the
+        # background and returns immediately. Wait on the FunctionCallResultFrame
+        # emitted by broadcast_frame for this exact tool_call_id so we never read
+        # a stale result from a previous tool call.
+        use_live_future = self.has_function(name) or (None in self._functions)
+        result_future: asyncio.Future[Any] | None = None
+        tracking_id = call_id
+        if use_live_future:
+            result_future = asyncio.get_running_loop().create_future()
+            tracking_id = call_id or f"anon_{id(result_future)}"
+            self._pending_tool_futures[tracking_id] = result_future
+
         try:
             function_calls = [
                 FunctionCallFromLLM(
                     context=self._context,
-                    tool_call_id=call_id,
+                    tool_call_id=tracking_id,
                     function_name=name,
                     arguments=args,
                 )
             ]
             await self.run_function_calls(function_calls)
 
-            tool_result = (
-                self._get_last_tool_result()
-                if self._get_last_tool_result is not None
-                else {"status": "success"}
-            )
+            if result_future is not None:
+                tool_result = await asyncio.wait_for(result_future, timeout=15.0)
+                if tool_result is None:
+                    tool_result = (
+                        self._get_last_tool_result()
+                        if self._get_last_tool_result is not None
+                        else {"status": "success"}
+                    )
+            else:
+                tool_result = (
+                    self._get_last_tool_result()
+                    if self._get_last_tool_result is not None
+                    else {"status": "success"}
+                )
+
             if not self._disconnecting and self._websocket is not None:
                 self._awaiting_post_tool_response = True
                 self._last_tool_result_monotonic = time.monotonic()
@@ -1100,6 +1136,8 @@ class GeminiLiveInteractionsLLMService(LLMService):
                         f"[GeminiLiveInteractions] Failed sending tool error result: {send_exc}"
                     )
         finally:
+            if result_future is not None:
+                self._pending_tool_futures.pop(tracking_id, None)
             self._in_flight_tool_calls = max(0, self._in_flight_tool_calls - 1)
 
     async def _handle_status_update(self, raw_event: dict[str, Any]) -> None:
