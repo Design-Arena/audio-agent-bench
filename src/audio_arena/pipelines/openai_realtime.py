@@ -96,7 +96,19 @@ class SyncToolResultMixin:
             await self.run_function_calls(function_calls)  # type: ignore[attr-defined]
 
             if result_future is not None:
-                tool_result = await asyncio.wait_for(result_future, timeout=timeout)
+                try:
+                    tool_result = await asyncio.wait_for(result_future, timeout=timeout)
+                except TimeoutError:
+                    logger.warning(
+                        f"[SyncToolResult] Timed out after {timeout:.1f}s waiting for "
+                        f"FunctionCallResultFrame for {function_name} (call_id={call_id}); "
+                        "returning explicit TOOL_TIMEOUT payload"
+                    )
+                    return {
+                        "status": "error",
+                        "error_code": "TOOL_TIMEOUT",
+                        "message": f"Tool '{function_name}' timed out after {timeout:.1f}s.",
+                    }
                 if tool_result is not None:
                     return tool_result
 

@@ -188,6 +188,26 @@ class RealtimeToolResultSyncTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsInstance(service.sent_events[-1], rt_events.ResponseCreateEvent)
 
+    async def test_tool_timeout_returns_explicit_error_payload_instead_of_dropping_output(self):
+        service = OpenAIRealtimeLLMServiceExplicitToolResult(
+            api_key="test-openai-key",
+            model="gpt-realtime",
+        )
+        _wire_async_pipecat_service(service)
+
+        async def stalled_handler(params):
+            await asyncio.sleep(5.0)
+
+        service.register_function(None, stalled_handler)
+        result = await service._execute_function_call_and_get_result(
+            call_id="call_timeout",
+            function_name="slow_tool",
+            arguments={},
+            timeout=0.05,
+        )
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error_code"], "TOOL_TIMEOUT")
+
 
 if __name__ == "__main__":
     unittest.main()
