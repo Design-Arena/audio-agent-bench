@@ -74,7 +74,13 @@ Set the API keys for the services you want to use. You only need the keys for th
 ```bash
 # Judging key (Claude is the default judge for all benchmarks)
 export ANTHROPIC_API_KEY=sk-ant-...
-export OPENAI_API_KEY=sk-...         # Required for OpenAI judge override and OpenAI models
+export OPENAI_API_KEY=sk-...         # Required for OpenAI judge override and OpenAI models (incl. GPT-Live)
+                                      # GPT-Live without it: set INTELLIGENCE_GATEWAY_URL and INTELLIGENCE_GATEWAY_API_KEY (below)
+export OPENAI_LIVE_URL=...            # Optional: verbatim GPT-Live WebSocket URL override
+export OPENAI_LIVE_DELEGATION_MODEL=gpt-6-luna  # Optional: Responses backend that runs tools for GPT-Live
+export OPENAI_LIVE_DELEGATION_REASONING_EFFORT=... # Optional: backend reasoning effort for GPT-Live
+export OPENAI_LIVE_VOICE=...          # Optional: GPT-Live output voice (default: server default)
+export OPENAI_LIVE_SPEECH_EAGERNESS=... # Optional: low/medium/high for GPT-Live
 
 # Model provider keys (set whichever you need)
 export GOOGLE_API_KEY=...             # Google (Gemini text, Gemini Live, Gemini Live 1, Gemini Live Duplex 1; GEMINI_API_KEY also supported for Live Interactions)
@@ -88,8 +94,8 @@ export ZHIPU_API_KEY=...
 
 # Bland AI (Oatmeal 1) — direct by default, or routed through intelligence-gateway
 export BLAND_API_KEY=...              # Direct: full-access Bland API key (wss://api.bland.ai/v1/oatmeal)
-export INTELLIGENCE_GATEWAY_URL=...   # Optional IGW fallback when BLAND_API_KEY is unset (https/http/wss/ws)
-export INTELLIGENCE_GATEWAY_API_KEY=... # Optional IGW key (Bearer auth; also fallback for BLAND_OATMEAL_BASE_URL)
+export INTELLIGENCE_GATEWAY_URL=...   # Optional IGW fallback when BLAND_API_KEY (or, for GPT-Live, OPENAI_API_KEY) is unset (https/http/wss/ws)
+export INTELLIGENCE_GATEWAY_API_KEY=... # Optional IGW key (Bearer auth; also fallback for BLAND_OATMEAL_BASE_URL and OPENAI_LIVE_URL)
 export BLAND_OATMEAL_BASE_URL=...     # Optional: verbatim WebSocket URL override
 export BLAND_OATMEAL_INTERRUPTION=0   # Optional: 0.0-1.0, defaults to 0.0
 
@@ -147,6 +153,10 @@ uv run audio-arena run appointment_bench --model bland-oatmeal-1 --rehydrate --p
 uv run audio-arena run appointment_bench --model gemini-live-1
 uv run audio-arena run appointment_bench --model gemini-live-duplex-1
 uv run audio-arena run appointment_bench --model gemini-live-duplex-1 --rehydrate --parallel 4
+
+# OpenAI GPT-Live (full duplex, tools via Responses delegation)
+uv run audio-arena run appointment_bench --model gpt-live-1.2
+uv run audio-arena run appointment_bench --model gpt-live-1.2 --rehydrate --parallel 4
 
 # Meta Muse Realtime Voice (tools run on a backend Muse model through server-side delegation)
 uv run audio-arena run appointment_bench --model muse-realtime-voice-1.0
@@ -315,6 +325,7 @@ uv run audio-arena run conversation_bench \
 | `nova-sonic` | AWS Nova Sonic | `*nova-sonic*`, `*nova_sonic*` |
 | `bland-oatmeal` | Bland AI Oatmeal 1 | `*oatmeal*` |
 | `gemini-live-interactions` | Google Gemini Live 1 & Gemini Live Duplex 1 | `gemini-live-1*`, `gemini-live-duplex*`, `gemini-duplex*` |
+| `openai-live` | OpenAI GPT-Live 1.2 / 1.1 | `gpt-live*` |
 | `meta-realtime` | Meta Muse Realtime Voice | `muse-realtime*` |
 
 ### Muse Realtime Voice notes

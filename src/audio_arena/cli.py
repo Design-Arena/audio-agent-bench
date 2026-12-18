@@ -62,6 +62,8 @@ MODEL_ALIASES: dict[str, tuple[str, Optional[str], Optional[str]]] = {
     "gemini-live-1":     ("gemini-live-1",                     None,               "gemini-live-interactions"),
     "gemini-live-duplex-1": ("gemini-live-duplex-1",           None,               "gemini-live-interactions"),
     "gemini-duplex-1":   ("gemini-live-duplex-1",              None,               "gemini-live-interactions"),
+    "gpt-live-1.2":      ("gpt-live-1.2",                      None,               "openai-live"),
+    "gpt-live-1.1":      ("gpt-live-1.1",                      None,               "openai-live"),
     "muse-realtime-voice-1.0": ("muse-realtime-voice-1.0",     None,               "meta-realtime"),
     "muse-realtime-voice": ("muse-realtime-voice-1.0",         None,               "meta-realtime"),
 }
@@ -79,6 +81,7 @@ PIPELINE_CLASSES = {
     "nova-sonic": "audio_arena.pipelines.nova_sonic.NovaSonicPipeline",
     "bland-oatmeal": "audio_arena.pipelines.bland_oatmeal.BlandOatmealPipeline",
     "gemini-live-interactions": "audio_arena.pipelines.gemini_live_interactions.GeminiLiveInteractionsPipeline",
+    "openai-live": "audio_arena.pipelines.openai_live.OpenAILivePipeline",
     "meta-realtime": "audio_arena.pipelines.meta_realtime.MetaRealtimePipeline",
 }
 
@@ -200,6 +203,9 @@ def infer_pipeline(model: str) -> str:
         or m.startswith("gemini-duplex")
     ):
         return "gemini-live-interactions"
+    # OpenAI GPT-Live uses the Live WebSocket API with Responses delegation
+    if m.startswith("gpt-live"):
+        return "openai-live"
     # Meta Muse Realtime Voice uses its own handshake/envelope WebSocket protocol
     if m.startswith("muse-realtime"):
         return "meta-realtime"
@@ -240,6 +246,11 @@ def get_disable_vad_status_messages(
         return [
             "[disable-vad] Active: manual endpointing (input_audio_buffer.commit per turn) for Muse Realtime Voice.",
             "[disable-vad] Note: this is already the default; the flag overrides META_REALTIME_TURN_DETECTION=native_vad.",
+        ]
+
+    if pipeline_type == "openai-live":
+        return [
+            f"[disable-vad] Ignored: model '{model}' uses mandatory full-duplex turn-taking (manual VAD is unsupported).",
         ]
 
     if pipeline_type != "realtime":
@@ -483,7 +494,7 @@ def cli():
 @click.option("--service", help="Service class name or alias (e.g., openai, anthropic)")
 @click.option(
     "--pipeline",
-    help="Pipeline type (text, realtime, grok-realtime, glm-realtime, nova-sonic, bland-oatmeal, gemini-live-interactions, meta-realtime). Auto-detected if not specified.",
+    help="Pipeline type (text, realtime, grok-realtime, glm-realtime, nova-sonic, bland-oatmeal, gemini-live-interactions, meta-realtime, openai-live). Auto-detected if not specified.",
 )
 @click.option("--only-turns", help="Comma-separated turn indices to run (e.g., 0,1,2)")
 @click.option(
@@ -527,7 +538,7 @@ def run(
 
     Model aliases (auto-fill service & pipeline):
         gpt-realtime, gemini-native-audio, gemini-3.1-flash, gemini-live-1,
-        gemini-live-duplex-1 (alias: gemini-duplex-1), ultravox, grok-realtime,
+        gemini-live-duplex-1 (alias: gemini-duplex-1), gpt-live-1.2, ultravox, grok-realtime,
         glm-realtime-flash, glm-realtime-air, nova-sonic, bland-oatmeal-1
         (aliases: oatmeal-1, oatmeal)
 
