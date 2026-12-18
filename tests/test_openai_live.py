@@ -36,7 +36,7 @@ from audio_arena.pipelines.openai_live import (
     OpenAILivePipeline,
     build_delegation_policy,
     convert_tools_schema_to_responses,
-    resolve_openai_api_key,
+    resolve_openai_live_connection,
     resolve_openai_live_speech_eagerness,
 )
 
@@ -151,7 +151,7 @@ class OpenAILiveCliAndConfigTests(unittest.TestCase):
     def test_env_resolution(self):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "OPENAI_API_KEY"):
-                resolve_openai_api_key()
+                resolve_openai_live_connection("gpt-live-1.2")
             self.assertIsNone(resolve_openai_live_speech_eagerness())
         with patch.dict(os.environ, {"OPENAI_LIVE_SPEECH_EAGERNESS": "High"}, clear=True):
             self.assertEqual(resolve_openai_live_speech_eagerness(), "high")
@@ -210,6 +210,42 @@ class OpenAILiveCliAndConfigTests(unittest.TestCase):
         self.assertEqual(responses["tool_choice"], "auto")
         self.assertEqual([t["name"] for t in responses["tools"]], ["check_availability"])
         self.assertNotIn("reasoning", responses)
+
+    def test_connection_prefers_openai_then_the_gateway(self):
+        igw = {
+            "INTELLIGENCE_GATEWAY_URL": "https://gateway.example",
+            "INTELLIGENCE_GATEWAY_API_KEY": "igw-key",
+        }
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "k", **igw}, clear=True):
+            self.assertEqual(
+                resolve_openai_live_connection("gpt-live-1.2"),
+                (OPENAI_LIVE_DEFAULT_URL, "k", "direct"),
+            )
+        with patch.dict(os.environ, igw, clear=True):
+            self.assertEqual(
+                resolve_openai_live_connection("gpt-live-1.2"),
+                (
+                    "wss://gateway.example/v1/realtime?model=gpt-live-1.2",
+                    "igw-key",
+                    "intelligence-gateway",
+                ),
+            )
+            pipeline = OpenAILivePipeline(DummyBenchmark())
+            pipeline.model_name = "gpt-live-1.2"
+            llm = pipeline._create_llm(None, "gpt-live-1.2")
+            self.assertEqual(llm.base_url, "wss://gateway.example/v1/realtime?model=gpt-live-1.2")
+        with patch.dict(
+            os.environ, {"OPENAI_LIVE_URL": "wss://proxy.example/live", **igw}, clear=True
+        ):
+            self.assertEqual(
+                resolve_openai_live_connection("gpt-live-1.2"),
+                ("wss://proxy.example/live", "igw-key", "custom"),
+            )
+        with (
+            patch.dict(os.environ, {"OPENAI_LIVE_URL": "wss://proxy.example/live"}, clear=True),
+            self.assertRaisesRegex(RuntimeError, "OPENAI_LIVE_URL"),
+        ):
+            resolve_openai_live_connection("gpt-live-1.2")
 
     def test_pipeline_env_overrides(self):
         env = {
@@ -294,7 +330,8 @@ class OpenAILiveProtocolTests(unittest.IsolatedAsyncioTestCase):
                 "del_1",
                 {
                     "type": "response.output_item.done",
-                    "response_id": "resp_1",
+                    # As OpenAI documents it: output_index and item, no response ID.
+                    "output_index": 0,
                     "item": {
                         "type": "function_call",
                         "call_id": "call_1",

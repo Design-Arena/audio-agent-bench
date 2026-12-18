@@ -75,6 +75,8 @@ Set the API keys for the services you want to use. You only need the keys for th
 # Judging key (Claude is the default judge for all benchmarks)
 export ANTHROPIC_API_KEY=sk-ant-...
 export OPENAI_API_KEY=sk-...         # Required for OpenAI judge override and OpenAI models (incl. GPT-Live)
+                                      # GPT-Live without it: set INTELLIGENCE_GATEWAY_URL and INTELLIGENCE_GATEWAY_API_KEY (below)
+export OPENAI_LIVE_URL=...            # Optional: verbatim GPT-Live WebSocket URL override
 export OPENAI_LIVE_DELEGATION_MODEL=gpt-6.2-sol  # Optional: Responses backend that runs tools for GPT-Live
 export OPENAI_LIVE_DELEGATION_REASONING_EFFORT=... # Optional: backend reasoning effort for GPT-Live
 export OPENAI_LIVE_VOICE=...          # Optional: GPT-Live output voice (default: server default)
@@ -92,8 +94,8 @@ export ZHIPU_API_KEY=...
 
 # Bland AI (Oatmeal 1) — direct by default, or routed through intelligence-gateway
 export BLAND_API_KEY=...              # Direct: full-access Bland API key (wss://api.bland.ai/v1/oatmeal)
-export INTELLIGENCE_GATEWAY_URL=...   # Optional IGW fallback when BLAND_API_KEY is unset (https/http/wss/ws)
-export INTELLIGENCE_GATEWAY_API_KEY=... # Optional IGW key (Bearer auth; also fallback for BLAND_OATMEAL_BASE_URL)
+export INTELLIGENCE_GATEWAY_URL=...   # Optional IGW fallback when BLAND_API_KEY (or, for GPT-Live, OPENAI_API_KEY) is unset (https/http/wss/ws)
+export INTELLIGENCE_GATEWAY_API_KEY=... # Optional IGW key (Bearer auth; also fallback for BLAND_OATMEAL_BASE_URL and OPENAI_LIVE_URL)
 export BLAND_OATMEAL_BASE_URL=...     # Optional: verbatim WebSocket URL override
 export BLAND_OATMEAL_INTERRUPTION=0   # Optional: 0.0-1.0, defaults to 0.0
 

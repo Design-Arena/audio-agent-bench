@@ -57,6 +57,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallFromLLM, LLMService
 
+from audio_arena.pipelines.bland_oatmeal import build_igw_realtime_url
 from audio_arena.pipelines.gemini_live_interactions import (
     GeminiLiveInteractionsPipeline,
     _safe_parse_tool_args,
@@ -110,11 +111,37 @@ _TERMINAL_RESPONSE_EVENTS = frozenset(
 )
 
 
-def resolve_openai_api_key() -> str:
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY is required for GPT-Live")
-    return api_key
+def resolve_openai_live_connection(model: str) -> tuple[str, str, str]:
+    """Resolve ``(url, api_key, route)`` for a GPT-Live session.
+
+    Precedence, the same as Bland Oatmeal's:
+    1. ``OPENAI_LIVE_URL`` verbatim, with ``OPENAI_API_KEY`` or, failing that,
+       ``INTELLIGENCE_GATEWAY_API_KEY``.
+    2. OpenAI directly when ``OPENAI_API_KEY`` is set.
+    3. intelligence-gateway (``wss://<host>/v1/realtime?model=<model>``) when
+       both ``INTELLIGENCE_GATEWAY_URL`` and ``INTELLIGENCE_GATEWAY_API_KEY``
+       are set. The gateway holds the OpenAI key and speaks the same events.
+    """
+    explicit_url = os.getenv("OPENAI_LIVE_URL", "").strip()
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    igw_key = os.getenv("INTELLIGENCE_GATEWAY_API_KEY", "").strip()
+    igw_url = os.getenv("INTELLIGENCE_GATEWAY_URL", "").strip()
+    if explicit_url:
+        api_key = openai_key or igw_key
+        if not api_key:
+            raise RuntimeError(
+                "OPENAI_API_KEY (or INTELLIGENCE_GATEWAY_API_KEY) is required "
+                "when OPENAI_LIVE_URL is set"
+            )
+        return explicit_url, api_key, "custom"
+    if openai_key:
+        return OPENAI_LIVE_DEFAULT_URL, openai_key, "direct"
+    if igw_url and igw_key:
+        return build_igw_realtime_url(igw_url, model=model), igw_key, "intelligence-gateway"
+    raise RuntimeError(
+        "OPENAI_API_KEY is required for GPT-Live (or set both INTELLIGENCE_GATEWAY_URL "
+        "and INTELLIGENCE_GATEWAY_API_KEY to route through intelligence-gateway)"
+    )
 
 
 def resolve_openai_live_speech_eagerness() -> str | None:
@@ -261,7 +288,7 @@ class OpenAILiveLLMService(LLMService):
 
         self._active_delegations: set[str] = set()
         self._response_delegations: dict[str, str] = {}
-        self._responses_with_calls: set[str] = set()
+        self._delegations_with_calls: set[str] = set()
         self._in_flight_tool_calls = 0
         self._pending_tool_futures: dict[str, asyncio.Future[Any]] = {}
 
@@ -368,7 +395,7 @@ class OpenAILiveLLMService(LLMService):
         self._session_ready_event.clear()
         self._active_delegations.clear()
         self._response_delegations.clear()
-        self._responses_with_calls.clear()
+        self._delegations_with_calls.clear()
 
     async def _connect(self, *, emit_error: bool = True) -> bool:
         try:
@@ -632,8 +659,9 @@ class OpenAILiveLLMService(LLMService):
         if event_type == "response.output_item.done":
             item = event.get("item") or {}
             if item.get("type") == "function_call":
-                if response_id:
-                    self._responses_with_calls.add(response_id)
+                # Item events carry no response ID, only the envelope's
+                # delegation_id, so pending calls are tracked per delegation.
+                self._delegations_with_calls.add(delegation_id)
                 await self._handle_function_call(item)
             return
 
@@ -645,8 +673,8 @@ class OpenAILiveLLMService(LLMService):
             await self.start_llm_usage_metrics(usage)
 
         delegation_id = delegation_id or self._response_delegations.get(response_id, "")
-        had_calls = response_id in self._responses_with_calls
-        self._responses_with_calls.discard(response_id)
+        had_calls = delegation_id in self._delegations_with_calls
+        self._delegations_with_calls.discard(delegation_id)
         self._response_delegations.pop(response_id, None)
 
         if event_type == "response.completed" and had_calls:
@@ -871,7 +899,9 @@ class OpenAILiveLLMService(LLMService):
 class OpenAILivePipeline(GeminiLiveInteractionsPipeline):
     """Pipeline for OpenAI GPT-Live over the Live WebSocket API.
 
-    Requires ``OPENAI_API_KEY``. Optional environment variables:
+    Requires ``OPENAI_API_KEY``, or ``INTELLIGENCE_GATEWAY_URL`` and
+    ``INTELLIGENCE_GATEWAY_API_KEY`` to run the session through
+    intelligence-gateway. Optional environment variables:
     - ``OPENAI_LIVE_URL``: WebSocket URL override
     - ``OPENAI_LIVE_DELEGATION_MODEL``: Responses backend model that runs tools
       (default: ``gpt-6.2-sol``)
@@ -900,18 +930,18 @@ class OpenAILivePipeline(GeminiLiveInteractionsPipeline):
         tools_payload = convert_tools_schema_to_responses(
             getattr(self.benchmark, "tools_schema", None)
         )
-        base_url = os.getenv("OPENAI_LIVE_URL", "").strip() or OPENAI_LIVE_DEFAULT_URL
+        base_url, api_key, route = resolve_openai_live_connection(model)
         delegation_model = (
             os.getenv("OPENAI_LIVE_DELEGATION_MODEL", "").strip()
             or OPENAI_LIVE_DEFAULT_DELEGATION_MODEL
         )
         voice = os.getenv("OPENAI_LIVE_VOICE", "").strip() or None
         logger.info(
-            f"Using GPT-Live at {base_url} (model={model}, "
+            f"Using GPT-Live at {base_url} (route={route}, model={model}, "
             f"delegation_model={delegation_model}, tools={len(tools_payload)})"
         )
         return OpenAILiveLLMService(
-            api_key=resolve_openai_api_key(),
+            api_key=api_key,
             model=model,
             system_instruction=self._build_effective_instructions(),
             delegation_policy=build_delegation_policy(tools_payload),
