@@ -14,6 +14,7 @@ Available pipelines:
 - NovaSonicPipeline: For AWS Nova Sonic speech-to-speech service
 - BlandOatmealPipeline: For Bland AI Oatmeal 1 speech-to-speech service
 - GeminiLiveInteractionsPipeline: For Gemini Live 1 & Gemini Live Duplex 1 (Live Interactions API)
+- MetaRealtimePipeline: For Meta Muse Realtime Voice (server-side delegation for tools)
 """
 
 from audio_arena.pipelines.base import BasePipeline
@@ -45,6 +46,10 @@ from audio_arena.pipelines.gemini_live_interactions import (
     GeminiLiveInteractionsLLMService,
     GeminiLiveInteractionsTurnGate,
 )
+from audio_arena.pipelines.meta_realtime import (
+    MetaRealtimePipeline,
+    MetaRealtimeLLMService,
+)
 
 __all__ = [
     "BasePipeline",
@@ -64,4 +69,6 @@ __all__ = [
     "GeminiLiveInteractionsPipeline",
     "GeminiLiveInteractionsLLMService",
     "GeminiLiveInteractionsTurnGate",
+    "MetaRealtimePipeline",
+    "MetaRealtimeLLMService",
 ]

@@ -62,6 +62,8 @@ MODEL_ALIASES: dict[str, tuple[str, Optional[str], Optional[str]]] = {
     "gemini-live-1":     ("gemini-live-1",                     None,               "gemini-live-interactions"),
     "gemini-live-duplex-1": ("gemini-live-duplex-1",           None,               "gemini-live-interactions"),
     "gemini-duplex-1":   ("gemini-live-duplex-1",              None,               "gemini-live-interactions"),
+    "muse-realtime-voice-1.0": ("muse-realtime-voice-1.0",     None,               "meta-realtime"),
+    "muse-realtime-voice": ("muse-realtime-voice-1.0",         None,               "meta-realtime"),
 }
 
 
@@ -77,6 +79,7 @@ PIPELINE_CLASSES = {
     "nova-sonic": "audio_arena.pipelines.nova_sonic.NovaSonicPipeline",
     "bland-oatmeal": "audio_arena.pipelines.bland_oatmeal.BlandOatmealPipeline",
     "gemini-live-interactions": "audio_arena.pipelines.gemini_live_interactions.GeminiLiveInteractionsPipeline",
+    "meta-realtime": "audio_arena.pipelines.meta_realtime.MetaRealtimePipeline",
 }
 
 REHYDRATED_TURN_RUNS_DIRNAME = "turn_runs"
@@ -197,6 +200,9 @@ def infer_pipeline(model: str) -> str:
         or m.startswith("gemini-duplex")
     ):
         return "gemini-live-interactions"
+    # Meta Muse Realtime Voice uses its own handshake/envelope WebSocket protocol
+    if m.startswith("muse-realtime"):
+        return "meta-realtime"
     if "realtime" in m:
         return "realtime"
     if "native-audio" in m or "live" in m:
@@ -228,6 +234,12 @@ def get_disable_vad_status_messages(
         return [
             "[disable-vad] Active: manual VAD (vad_mode='manual') enabled for Gemini Live Interactions.",
             "[disable-vad] Active: using input.audio.activity_start/activity_end turn handling.",
+        ]
+
+    if pipeline_type == "meta-realtime":
+        return [
+            "[disable-vad] Active: manual endpointing (input_audio_buffer.commit per turn) for Muse Realtime Voice.",
+            "[disable-vad] Note: this is already the default; the flag overrides META_REALTIME_TURN_DETECTION=native_vad.",
         ]
 
     if pipeline_type != "realtime":
@@ -425,6 +437,15 @@ def finalize_rehydrated_run_artifacts(
         "turn_taking_skip_reason": turn_taking_skip_reason,
         "note": "Single-step rehydration: each turn evaluated independently with golden prior context",
     }
+    # Carry provider settings a pipeline recorded per turn (e.g. a delegation backend model).
+    for entry in manifest_entries:
+        try:
+            model_settings = json.loads(Path(entry["runtime_path"]).read_text()).get("model_settings")
+        except (OSError, ValueError):
+            continue
+        if model_settings:
+            runtime["model_settings"] = model_settings
+            break
     (run_dir / "runtime.json").write_text(
         json.dumps(runtime, indent=2), encoding="utf-8"
     )
@@ -462,7 +483,7 @@ def cli():
 @click.option("--service", help="Service class name or alias (e.g., openai, anthropic)")
 @click.option(
     "--pipeline",
-    help="Pipeline type (text, realtime, grok-realtime, glm-realtime, nova-sonic, bland-oatmeal, gemini-live-interactions). Auto-detected if not specified.",
+    help="Pipeline type (text, realtime, grok-realtime, glm-realtime, nova-sonic, bland-oatmeal, gemini-live-interactions, meta-realtime). Auto-detected if not specified.",
 )
 @click.option("--only-turns", help="Comma-separated turn indices to run (e.g., 0,1,2)")
 @click.option(

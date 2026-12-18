@@ -93,6 +93,15 @@ export INTELLIGENCE_GATEWAY_API_KEY=... # Optional IGW key (Bearer auth; also fa
 export BLAND_OATMEAL_BASE_URL=...     # Optional: verbatim WebSocket URL override
 export BLAND_OATMEAL_INTERRUPTION=0   # Optional: 0.0-1.0, defaults to 0.0
 
+# Meta (Muse Realtime Voice)
+export META_API_KEY=...               # Meta Model API key (MODEL_API_KEY also supported); sent in the handshake, no "Bearer " prefix
+export META_REALTIME_DELEGATION_MODEL=muse-ember-1.1  # Optional: backend Muse model that runs the tools (default: muse-ember-1.1); the key needs access to it
+export META_REALTIME_DELEGATION_REASONING_EFFORT=...  # Optional: low/medium/high/xhigh/max for the backend model
+export META_REALTIME_TURN_DETECTION=manual_endpointing # Optional: manual_endpointing (default) or native_vad
+export META_REALTIME_ENDPOINTING_DELAY_MS=600 # Optional, native_vad only: 200/400/600/800/1000
+export META_REALTIME_VOICE=...        # Optional: voice ID (default: server default, jade)
+export META_REALTIME_URL=...          # Optional: WebSocket URL override (default: wss://api.meta.ai/v1/voice/realtime)
+
 # AWS Nova models (text and speech-to-speech)
 export AWS_ACCESS_KEY_ID=...
 export AWS_SECRET_ACCESS_KEY=...
@@ -138,6 +147,11 @@ uv run audio-arena run appointment_bench --model bland-oatmeal-1 --rehydrate --p
 uv run audio-arena run appointment_bench --model gemini-live-1
 uv run audio-arena run appointment_bench --model gemini-live-duplex-1
 uv run audio-arena run appointment_bench --model gemini-live-duplex-1 --rehydrate --parallel 4
+
+# Meta Muse Realtime Voice (tools run on a backend Muse model through server-side delegation)
+uv run audio-arena run appointment_bench --model muse-realtime-voice-1.0
+uv run audio-arena run appointment_bench --model muse-realtime-voice-1.0 --rehydrate --parallel 4
+META_REALTIME_DELEGATION_MODEL=muse-spark-1.3 uv run audio-arena run appointment_bench --model muse-realtime-voice-1.0
 
 # Debug with limited turns
 uv run audio-arena run appointment_bench --model gpt-4o --service openai --only-turns 0,1,2
@@ -301,6 +315,13 @@ uv run audio-arena run conversation_bench \
 | `nova-sonic` | AWS Nova Sonic | `*nova-sonic*`, `*nova_sonic*` |
 | `bland-oatmeal` | Bland AI Oatmeal 1 | `*oatmeal*` |
 | `gemini-live-interactions` | Google Gemini Live 1 & Gemini Live Duplex 1 | `gemini-live-1*`, `gemini-live-duplex*`, `gemini-duplex*` |
+| `meta-realtime` | Meta Muse Realtime Voice | `muse-realtime*` |
+
+### Muse Realtime Voice notes
+
+`muse-realtime-voice-1.0` does not call tools itself. The benchmark's tools and system instruction are given to a backend Muse model (`META_REALTIME_DELEGATION_MODEL`, default `muse-ember-1.1`) through server-side delegation; the pipeline runs each tool the backend asks for and the voice model speaks the answer. Tool-call scores therefore reflect the voice model and the backend model together, so the backend model and reasoning effort are logged at startup and saved as `model_settings` in `runtime.json`. Backend tokens are billed separately from session time ($0.02 per minute, silence included) and are reported under `session_usage` rather than in per-turn usage.
+
+Each user turn is ended with `input_audio_buffer.commit` (manual endpointing) by default; set `META_REALTIME_TURN_DETECTION=native_vad` to let the server detect turn ends. A session lasts at most 60 minutes and cannot be resumed: on a disconnect the pipeline opens a new session and passes the conversation so far in `session.preseeded_history`. `--rehydrate` passes the golden turns the same way.
 
 ## Output Structure
 
