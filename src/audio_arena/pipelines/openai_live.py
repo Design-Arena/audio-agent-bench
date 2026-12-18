@@ -68,7 +68,7 @@ from audio_arena.pipelines.gemini_live_interactions import (
 )
 
 OPENAI_LIVE_DEFAULT_URL = "wss://api.openai.com/v1/live/sessions"
-OPENAI_LIVE_DEFAULT_DELEGATION_MODEL = "gpt-6.2-sol"
+OPENAI_LIVE_DEFAULT_DELEGATION_MODEL = "gpt-6-luna"
 OPENAI_LIVE_SAMPLE_RATE = 24000
 OPENAI_LIVE_CHANNELS = 1
 # 100 ms of 24 kHz, 16-bit mono PCM.
@@ -904,7 +904,7 @@ class OpenAILivePipeline(GeminiLiveInteractionsPipeline):
     intelligence-gateway. Optional environment variables:
     - ``OPENAI_LIVE_URL``: WebSocket URL override
     - ``OPENAI_LIVE_DELEGATION_MODEL``: Responses backend model that runs tools
-      (default: ``gpt-6.2-sol``)
+      (default: ``gpt-6-luna``)
     - ``OPENAI_LIVE_DELEGATION_REASONING_EFFORT``: backend reasoning effort
     - ``OPENAI_LIVE_VOICE``: output voice (default: server default)
     - ``OPENAI_LIVE_SPEECH_EAGERNESS``: ``low``/``medium``/``high``

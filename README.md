@@ -77,7 +77,7 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export OPENAI_API_KEY=sk-...         # Required for OpenAI judge override and OpenAI models (incl. GPT-Live)
                                       # GPT-Live without it: set INTELLIGENCE_GATEWAY_URL and INTELLIGENCE_GATEWAY_API_KEY (below)
 export OPENAI_LIVE_URL=...            # Optional: verbatim GPT-Live WebSocket URL override
-export OPENAI_LIVE_DELEGATION_MODEL=gpt-6.2-sol  # Optional: Responses backend that runs tools for GPT-Live
+export OPENAI_LIVE_DELEGATION_MODEL=gpt-6-luna  # Optional: Responses backend that runs tools for GPT-Live
 export OPENAI_LIVE_DELEGATION_REASONING_EFFORT=... # Optional: backend reasoning effort for GPT-Live
 export OPENAI_LIVE_VOICE=...          # Optional: GPT-Live output voice (default: server default)
 export OPENAI_LIVE_SPEECH_EAGERNESS=... # Optional: low/medium/high for GPT-Live
