@@ -1444,6 +1444,15 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
     """
 
     requires_service = False
+    live_service_class: type[LLMService] = GeminiLiveInteractionsLLMService
+
+    def _uses_manual_vad(self) -> bool:
+        """Manual VAD (``--disable-vad``) applies only to turn-based ``gemini-live-1``."""
+        return bool(
+            self._disable_vad
+            and self.model_name
+            and not is_duplex_model(self.model_name)
+        )
 
     def _build_effective_instructions(self) -> str:
         base_instruction = getattr(self.benchmark, "system_instruction", "") or ""
@@ -1503,7 +1512,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
     def _setup_context(self) -> None:
         effective_instructions = (
             self.llm._system_instruction
-            if isinstance(self.llm, GeminiLiveInteractionsLLMService)
+            if isinstance(self.llm, self.live_service_class)
             else self._build_effective_instructions()
         )
         tools = getattr(self.benchmark, "tools_schema", None)
@@ -1517,7 +1526,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
     def _setup_llm(self) -> None:
         if isinstance(self.llm, LLMService):
             self.llm.register_function(None, self._function_catchall)
-        if isinstance(self.llm, GeminiLiveInteractionsLLMService) and self.context is not None:
+        if isinstance(self.llm, self.live_service_class) and self.context is not None:
             self.llm.set_context(self.context)
 
     def _build_task(self) -> None:
@@ -1535,12 +1544,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
             self.turn_gate.set_empty_response_callback(self._on_empty_response)
 
         # Enable UserStoppedSpeakingFrame emission when manual VAD is active on gemini-live-1.
-        manual_vad = bool(
-            self._disable_vad
-            and self.model_name
-            and not is_duplex_model(self.model_name)
-        )
-        if self.paced_input is not None and manual_vad:
+        if self.paced_input is not None and self._uses_manual_vad():
             self.paced_input._emit_user_stopped_speaking = True
             logger.info(
                 "[GeminiLiveInteractions] Enabled emit_user_stopped_speaking for manual VAD"
@@ -1595,7 +1599,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
         return
 
     async def _initialize_recording_and_start_audio(self) -> None:
-        if isinstance(self.llm, GeminiLiveInteractionsLLMService):
+        if isinstance(self.llm, self.live_service_class):
             ready = await self.llm.wait_for_session_ready(timeout=15.0)
             if not ready:
                 logger.warning(
@@ -1645,7 +1649,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
                 f"[USER_AUDIO_QUEUED] turn={self.turn_idx} "
                 f"predicted_end={self._first_user_end_time:.3f} duration={audio_duration:.3f}"
             )
-        if isinstance(self.llm, GeminiLiveInteractionsLLMService):
+        if isinstance(self.llm, self.live_service_class):
             self.llm.begin_turn(self._current_audio_end_time)
 
         logger.info(
@@ -1670,7 +1674,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
                 f"[USER_AUDIO_QUEUED] turn={self.turn_idx} "
                 f"predicted_end={self._first_user_end_time:.3f} duration={audio_duration:.3f}"
             )
-        if isinstance(self.llm, GeminiLiveInteractionsLLMService):
+        if isinstance(self.llm, self.live_service_class):
             self.llm.begin_turn(self._current_audio_end_time)
         logger.info(
             f"Queued paced audio for turn {self.turn_idx}: {audio_path} "
@@ -1706,7 +1710,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
 
         audio_duration = self._get_audio_duration(audio_path)
         self._current_audio_end_time = time.monotonic() + audio_duration
-        if isinstance(self.llm, GeminiLiveInteractionsLLMService):
+        if isinstance(self.llm, self.live_service_class):
             self.llm.begin_turn(self._current_audio_end_time)
         self.paced_input.enqueue_wav_file(audio_path)
         self.needs_turn_retry = False
@@ -1715,7 +1719,7 @@ class GeminiLiveInteractionsPipeline(RealtimePipeline):
     def _update_instructions_with_history(self):
         """Enrich system instructions with recorded history before fresh reconnects."""
         if not self._conversation_history or not isinstance(
-            self.llm, GeminiLiveInteractionsLLMService
+            self.llm, self.live_service_class
         ):
             return
 

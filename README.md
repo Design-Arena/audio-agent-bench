@@ -74,7 +74,11 @@ Set the API keys for the services you want to use. You only need the keys for th
 ```bash
 # Judging key (Claude is the default judge for all benchmarks)
 export ANTHROPIC_API_KEY=sk-ant-...
-export OPENAI_API_KEY=sk-...         # Required for OpenAI judge override and OpenAI models
+export OPENAI_API_KEY=sk-...         # Required for OpenAI judge override and OpenAI models (incl. GPT-Live)
+export OPENAI_LIVE_DELEGATION_MODEL=gpt-6.2-sol  # Optional: Responses backend that runs tools for GPT-Live
+export OPENAI_LIVE_DELEGATION_REASONING_EFFORT=... # Optional: backend reasoning effort for GPT-Live
+export OPENAI_LIVE_VOICE=...          # Optional: GPT-Live output voice (default: server default)
+export OPENAI_LIVE_SPEECH_EAGERNESS=... # Optional: low/medium/high for GPT-Live
 
 # Model provider keys (set whichever you need)
 export GOOGLE_API_KEY=...             # Google (Gemini text, Gemini Live, Gemini Live 1, Gemini Live Duplex 1; GEMINI_API_KEY also supported for Live Interactions)
@@ -138,6 +142,10 @@ uv run audio-arena run appointment_bench --model bland-oatmeal-1 --rehydrate --p
 uv run audio-arena run appointment_bench --model gemini-live-1
 uv run audio-arena run appointment_bench --model gemini-live-duplex-1
 uv run audio-arena run appointment_bench --model gemini-live-duplex-1 --rehydrate --parallel 4
+
+# OpenAI GPT-Live (full duplex, tools via Responses delegation)
+uv run audio-arena run appointment_bench --model gpt-live-1.2
+uv run audio-arena run appointment_bench --model gpt-live-1.2 --rehydrate --parallel 4
 
 # Debug with limited turns
 uv run audio-arena run appointment_bench --model gpt-4o --service openai --only-turns 0,1,2
@@ -301,6 +309,7 @@ uv run audio-arena run conversation_bench \
 | `nova-sonic` | AWS Nova Sonic | `*nova-sonic*`, `*nova_sonic*` |
 | `bland-oatmeal` | Bland AI Oatmeal 1 | `*oatmeal*` |
 | `gemini-live-interactions` | Google Gemini Live 1 & Gemini Live Duplex 1 | `gemini-live-1*`, `gemini-live-duplex*`, `gemini-duplex*` |
+| `openai-live` | OpenAI GPT-Live 1.2 / 1.1 | `gpt-live*` |
 
 ## Output Structure
 
